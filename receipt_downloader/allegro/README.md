@@ -129,3 +129,38 @@ czasie zmienić. W `items.csv` są kolumny `returned_quantity`, `return_reason`,
 `return_status` (np. „Decyzja o zwrocie: Pełen zwrot pieniędzy.”), `return_date`,
 `refunded_quantity`, `refund_amount` i `refund_status`. Gdy Allegro podaje tylko kwotę
 zwrotu, `refunded_quantity` jest puste. Liczy się `refund_amount`.
+
+## Zakupy sprzed 2024 z maili (Gmail)
+
+Co zrobić po otrzymaniu eksportu, krok po kroku, razem z promptem dla Claude:
+[GMAIL_INSTRUKCJA.md](GMAIL_INSTRUKCJA.md).
+
+Allegro pokazuje zamówienia tylko z ostatnich kilku lat. Starsze zakupy można
+odtworzyć z maili, które Allegro wysyłało na Gmaila.
+
+1. W Gmailu wyszukaj `from:allegro before:2024/07/01`, zaznacz wszystkie pasujące
+   wątki i nadaj im etykietę, np. `allegro-eksport`.
+2. W https://takeout.google.com wybierz tylko **Pocztę**, a w niej tylko tę etykietę.
+   Pobierz archiwum.
+3. Wypakuj plik `.mbox` do `gmail_surowe/`. Ten katalog jest w `.gitignore` i nie ma go
+   w `zapisz_dane_prywatne.sh`, więc surowy eksport nie trafia do żadnego repozytorium.
+4. Zanonimizuj maile:
+
+   ```bash
+   uv run anonimizuj_gmail.py
+   ```
+
+   Skrypt pyta o imię, nazwisko, emaile, telefon, adres, login Allegro i inne frazy.
+   Pytania są bez echa na ekranie, a imię, nazwisko i email proponuje sam na
+   podstawie nagłówków To. Każde z tych danych zamienia na znacznik (`[imię]`,
+   `[nazwisko]`, `[email]`, `[ulica]`, …), także w odmianie i bez polskich znaków.
+   Usuwa też parametry z linków (tokeny), załączniki i wszystkie nagłówki poza
+   Date, From, Subject i Message-ID.
+   Wynik zapisuje w `dane/gmail/allegro_gmail.mbox`.
+
+   Na końcu skrypt sprawdza, czy w wyniku nie zostały fragmenty danych, i wypisuje
+   same liczby. Jeśli coś zostało, np. nazwisko sklejone z imieniem w linku,
+   `--pokaz-resztki` pokaże kontekst. Brakującą frazę wpisz wtedy przy pytaniu
+   o inne frazy i uruchom skrypt ponownie.
+
+5. Po sprawdzeniu wyniku usuń surowy eksport (`gmail_surowe/` i archiwum z Takeout).

@@ -8,3 +8,5 @@ allegro_purchases/
 # Zrzuty z trybu --discover
 discovery/
 .venv/
+# Surowy eksport maili z Gmaila (pełne dane osobowe) - nie trafia do żadnego repo
+gmail_surowe/

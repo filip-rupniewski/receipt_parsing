@@ -62,4 +62,5 @@ credentials.json
 
 # Prywatne, lokalne repo z danymi osobowymi (bez remote) i zdjęcia paragonów
 /.git-private/
+receipt_downloader/analiza_zakupow.md
 /paragony/

@@ -22,6 +22,7 @@ DANE=(
   "receipt_downloader/allegro/dane"
   "receipt_downloader/amazon/dane"
   "receipt_downloader/aliexpress/dane"
+  "receipt_downloader/analiza_zakupow.md"
 )
 # nigdy: hasła, sesje przeglądarek, pliki tymczasowe
 POMIN=(
