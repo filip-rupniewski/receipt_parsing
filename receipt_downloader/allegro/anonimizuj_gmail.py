@@ -4,14 +4,20 @@
 Z każdego maila usuwa dane osobowe i wstawia w ich miejsce znaczniki:
   imię -> [imię], nazwisko -> [nazwisko], adresy email -> [email],
   telefon -> [telefon], ulica z numerem -> [ulica], kod pocztowy -> [kod pocztowy],
-  miasto -> [miasto], login Allegro -> [login], inne podane frazy -> [ukryte].
+  miasto -> [miasto], login Allegro -> [login], numer konta -> [konto],
+  inne podane frazy -> [ukryte].
+Treść sekcji adresowych (dane odbiorcy przesyłki, dane do faktury, punkt odbioru,
+adres paczkomatu, dane kupujących od Ciebie) jest zastępowana przez [ukryte] w całości,
+bo bywają w niej dane, których skrypt nie zna (np. imię innego odbiorcy paczki).
 Imię, nazwisko, ulica i miasto są rozpoznawane także w odmianie (Kowalskiego,
 Warszawie) i bez polskich znaków (Lodz). Z linków usuwane są parametry
 (?token=...), bo bywają w nich jednorazowe tokeny logowania.
 
 Zostają tylko części tekstowe (text/plain, text/html) i nagłówki Date, From,
-Subject, Message-ID. Załączniki i obrazki są usuwane (np. faktury PDF
-z adresem nie dałyby się zanonimizować).
+Subject, Message-ID. Załączniki, obrazki i osadzone wiadomości (message/*) są usuwane
+(np. faktury PDF z adresem nie dałyby się zanonimizować). Zawiadomienia o niedoręczeniu
+(Delivery Status Notification, Failure Notice) są pomijane w całości: to kopie innych
+maili z nieanonimizowanymi nagłówkami (adresy, IP).
 
 Twoje dane są pobierane z pytań (bez echa na ekranie). Z --zapisz-dane trafiają
 do systemowego pęku kluczy (GNOME Keyring / KWallet), a nie do pliku, i kolejne
@@ -151,6 +157,9 @@ URL_QUERY_RE = r"""(https?://[^\s"'<>?#]+)[?#][^\s"'<>]*"""
 PHONE_RE = (r"(?<![\d+])(?:\+48[\s-]?)?(?:\d{3}[\s-]\d{3}[\s-]\d{3}"
             r"|\d{2}[\s-]\d{3}[\s-]\d{2}[\s-]\d{2})(?!\d)")
 PHONE_AFTER_TEL_RE = r"(?i)(\btel(?:efon)?\w*\.?\s*:?\s*)(?:\+?48)?\d{9}(?!\d)"
+PHONE_COMPACT_RE = r"(?<![\w+])\+48\d{9}(?!\d)"  # +48XXXXXXXXX bez spacji
+# numer konta (NRB/IBAN): 26 cyfr, zwykle w grupach po 4, np. przy zwrocie wpłaty
+ACCOUNT_RE = r"(?<![\w])(?:PL\s?)?\d{2}(?:[\s-]?\d{4}){6}(?!\d)"
 HOUSE_NO = (r"(?:\s+\d+[a-zA-Z]?(?:\s*/\s*\d+[a-zA-Z]?)?"
             r"(?:\s*,?\s*(?:m|lok|mieszk)\.?\s*\d+[a-zA-Z]?)?(?!\w))?")
 
@@ -163,6 +172,8 @@ class Redactor:
             (EMAIL_RE, "[email]", "email"),
             (PHONE_AFTER_TEL_RE, r"\1[telefon]", "telefon"),
             (PHONE_RE, "[telefon]", "telefon"),
+            (PHONE_COMPACT_RE, "[telefon]", "telefon"),
+            (ACCOUNT_RE, "[konto]", "numer konta"),
         ]
         if s.phone:
             rules.append((r"(?:\+?\s*48[\s-]?)?" + digits_re(s.phone), "[telefon]", "telefon"))
@@ -190,11 +201,90 @@ class Redactor:
 
     def text(self, s: str) -> str:
         s = decode_safe_entities(decode_stray_qp(decode_encoded_words(s)))
+        s = mask_sections(s, self.counts)
         for rx, repl, label in self.rules:
             s, n = rx.subn(repl, s)
             if n:
                 self.counts[label] += n
         return s
+
+
+# --- sekcje z danymi adresowymi ----------------------------------------------
+# Dane, których skrypt nie zna (imię innego odbiorcy paczki, dane do faktury,
+# adres paczkomatu, dane kupujących od Ciebie), Allegro podaje w stałych sekcjach.
+# Ukrywamy całą treść takiej sekcji, od nagłówka do nagłówka następnej sekcji.
+SECTION_START_RE = re.compile(
+    r"(?i)^(dane odbiorcy( przesyłki)?|dane do faktury|adres punktu odbioru|punkt odbioru"
+    r"|adres dostawy|adres do wysyłki|dane kupującego\b.*|odbiorca|odbiór w punkcie)\W*$")
+SECTION_END_RE = re.compile(
+    r"(?i)^(numer telefonu( odbiorcy)?|adres punktu odbioru|dane odbiorcy( przesyłki)?"
+    r"|dane sprzedając\w*|dane do faktury|dane kupującego\b.*|przydatne informacje"
+    r"|przewidywany czas dostawy|kod odbioru|przewoźnik i numer przesyłki"
+    r"|twoja wiadomość dla sprzedającego|wiadomości dla sprzedających|metoda płatności"
+    r"|numer zamówienia|zamówienie|sposób dostawy|razem|kupione .*|masz pytania.*|pozdrawiamy"
+    r"|od kogo|tytuł wpłaty)\W*$")
+SECTION_MAX_NODES = 8  # zabezpieczenie: sekcja adresowa nigdy nie jest dłuższa
+# „Paczkomat InPost, Polna 5” -> „Paczkomat InPost, [ukryte]”, a kilka węzłów
+# dalej opis miejsca („Przy budynku…”)
+PICKUP_INLINE_RE = re.compile(
+    r"(?i)^((?:allegro )?(?:paczkomat|punkt|one box|one punkt|orlen|automat)[^,]{0,30}),\s*(\S.*)?$")
+PICKUP_HINT_RE = re.compile(
+    r"(?i)^(przy|obok|naprzeciw|wejście|stacja|sklep|budynek|w budynku|teren|na terenie"
+    r"|parking|wewnątrz)\b")
+POSTAL_RE = re.compile(r"(?<!\d)\d{2}-\d{3}(?!\d)")  # adres punktu w kolejnym węźle
+NODE_SPLIT_RE = re.compile(r"(<[^>]*>|\n)")
+# nowsze szablony oznaczają adres atrybutem, np. data-cy="generalDelivery.address.street"
+ADDRESS_TAG_RE = re.compile(r"""(?i)<[^>]*\bdata-cy\s*=\s*["'][^"']*address""")
+
+
+def mask_sections(s: str, counts: Counter | None = None) -> str:
+    """Ukrywa treść sekcji adresowych. Działa na HTML i na zwykłym tekście:
+    węzłem jest tekst między znacznikami HTML albo jedna linia."""
+    parts = NODE_SPLIT_RE.split(s)
+    left = 0        # ile węzłów sekcji jeszcze ukryć
+    hint_left = 0   # w ilu węzłach po paczkomacie szukać opisu miejsca
+    hidden = 0
+    mask_next = False  # następny węzeł to adres (po znaczniku z data-cy=…address…
+    #                    albo po „Paczkomat InPost,” z adresem w osobnym znaczniku)
+    for i in range(0, len(parts), 2):  # parzyste indeksy: tekst, nieparzyste: separatory
+        if i and ADDRESS_TAG_RE.match(parts[i - 1]):
+            mask_next = True
+        node = parts[i].strip(" \t\r\xa0|")
+        if not node:
+            continue
+        if mask_next:
+            mask_next = False
+            parts[i] = "[ukryte]"
+            hint_left = 6
+            hidden += 1
+            continue
+        if left and SECTION_END_RE.match(node):
+            left = 0
+        if SECTION_START_RE.match(node):
+            left = SECTION_MAX_NODES
+            continue
+        if left:
+            parts[i] = "[ukryte]"
+            left -= 1
+            hidden += 1
+            continue
+        m = PICKUP_INLINE_RE.match(node)
+        if m:
+            if m.group(2):
+                parts[i] = m.group(1) + ", [ukryte]"
+                hidden += 1
+            else:
+                mask_next = True
+            hint_left = 6
+            continue
+        if hint_left:
+            hint_left -= 1
+            if PICKUP_HINT_RE.match(node) or POSTAL_RE.search(node):
+                parts[i] = "[ukryte]"  # adres i opis miejsca bywają w osobnych węzłach
+                hidden += 1
+    if counts is not None and hidden:
+        counts["sekcje adresowe"] += hidden
+    return "".join(parts)
 
 
 ENCODED_WORD_RE = re.compile(r"=\?[\w-]+\?[QqBb]\?[^?\s]*\?=")
@@ -308,6 +398,10 @@ def only_digits(s: str | None) -> str | None:
 
 
 def keep_part(part: EmailMessage) -> bool:
+    # message/rfc822, message/delivery-status: osadzone wiadomości mają własne,
+    # nieanonimizowane nagłówki (adresaci, temat z imieniem, adresy IP)
+    if part.get_content_maintype() == "message":
+        return False
     if part.is_multipart():
         return True
     if part.get_content_maintype() != "text" or part.get_content_subtype() not in ("plain", "html"):
@@ -323,6 +417,18 @@ def prune(msg: EmailMessage) -> None:
     for p in kept:
         prune(p)
     msg.set_payload(kept)
+
+
+BOUNCE_SUBJECT_RE = re.compile(
+    r"(?i)^(delivery status notification|failure notice|undeliver|mail delivery|"
+    r"returned mail|niedostarcz|nie dostarczono)")
+
+
+def is_bounce(msg: EmailMessage) -> bool:
+    """Zawiadomienie o niedoręczeniu (np. przekazania maila na nieistniejący adres).
+    To tylko kopia maila, który i tak jest w eksporcie, plus adresy z serwerów pocztowych."""
+    return (msg.get_content_type() == "multipart/report"
+            or bool(BOUNCE_SUBJECT_RE.match(header_str(msg, "Subject").strip())))
 
 
 def part_text(part: EmailMessage) -> str:
@@ -342,13 +448,20 @@ def redact_message(msg: EmailMessage, r: Redactor) -> tuple[EmailMessage, list[t
         val = header_str(msg, h)
         if not val:
             continue
+        # błędne bajty w nagłówku (surrogateescape) -> znak zastępczy, inaczej zapis pada
+        val = val.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
         if h == "From":
             name, addr = parseaddr(val)
             if "allegro" not in addr.lower():
                 addr = "ukryty@example.invalid"
             val = formataddr((r.text(name), addr))
         elif h == "Subject":
-            val = r.text(val)
+            # spacje nierozdzielające i długie ciągi spacji psują zawijanie nagłówka
+            # w bibliotece email (UnicodeEncodeError przy zapisie)
+            val = " ".join(r.text(val).split())
+            # resztki rozbitych słów RFC 2047 (np. „PODR=?utf-8?q?...?=”) parser nagłówków
+            # dekodowałby ponownie do błędnych bajtów
+            val = val.replace("=?", "=")
         elif h == "Message-ID":
             # identyfikator bywa zbudowany z adresu odbiorcy - zostaje tylko skrót
             val = "<" + hashlib.sha256(val.strip().encode()).hexdigest()[:32] + "@anon>"
@@ -530,10 +643,13 @@ def main() -> int:
     shapes: Counter[tuple[str, str, str]] = Counter()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     tmp = args.out.with_suffix(".mbox.part")
-    written = 0
+    written = bounces = 0
     with open(tmp, "wb") as f:
         gen = BytesGenerator(f, mangle_from_=True, policy=OUT_POLICY)
         for i, msg in enumerate(read_mbox(src), 1):
+            if is_bounce(msg):
+                bounces += 1
+                continue
             out, segments = redact_message(msg, r)
             hits = leftovers(segments, probes, digit_probes)
             for label in {h[0] for h in hits}:
@@ -551,6 +667,8 @@ def main() -> int:
     args.out.chmod(0o600)
 
     print(f"\nZapisano {written} maili: {args.out.relative_to(HERE) if args.out.is_relative_to(HERE) else args.out}")
+    if bounces:
+        print(f"Pominięto {bounces} zawiadomień o niedoręczeniu (kopie innych maili).")
     print("Podmiany:", ", ".join(f"{k} {v}" for k, v in r.counts.most_common()) or "brak")
     if left:
         print("UWAGA - maile, w których zostały fragmenty danych (porównanie bez wielkości liter"

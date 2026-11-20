@@ -97,6 +97,13 @@ wyróżnione pozycje oraz, w każdym miesiącu, wszystkie pozostałe pozycje dro
 i `LIST_MIN_PRICE` w skrypcie. Wykres odświeża się
 przy każdym pobraniu.
 
+Jeśli istnieje `dane/gmail/items_kept.csv` (zakupy odtworzone z maili, patrz
+„Zakupy sprzed 2024 z maili”), `zakupy.csv` i wykres obejmują też te starsze zakupy.
+Dane z API mają pierwszeństwo: z maili brane są tylko pozycje sprzed pierwszego
+zamówienia z API i tylko z zamówień, których numeru API nie zna. `items.csv`,
+`items_kept.csv` i `orders.json` zawsze pochodzą wyłącznie z API, a bez pliku z maili
+wszystkie pliki wynikowe są takie same jak wcześniej.
+
 `uv run download_purchases.py --rebuild` odtwarza pliki wynikowe z `dane/allegro_raw/` bez
 logowania, np. po zmianie kolumn.
 
@@ -154,9 +161,17 @@ odtworzyć z maili, które Allegro wysyłało na Gmaila.
    Pytania są bez echa na ekranie, a imię, nazwisko i email proponuje sam na
    podstawie nagłówków To. Każde z tych danych zamienia na znacznik (`[imię]`,
    `[nazwisko]`, `[email]`, `[ulica]`, …), także w odmianie i bez polskich znaków.
-   Usuwa też parametry z linków (tokeny), załączniki i wszystkie nagłówki poza
-   Date, From, Subject i Message-ID.
+   Usuwa też parametry z linków (tokeny), załączniki, osadzone wiadomości
+   i wszystkie nagłówki poza Date, From, Subject i Message-ID. Numery kont zamienia na
+   `[konto]`, a całą treść sekcji adresowych (dane odbiorcy przesyłki, dane do faktury,
+   punkt odbioru, adres paczkomatu, dane kupujących od Ciebie) na `[ukryte]`, bo bywają
+   w nich dane, których skrypt nie zna, np. imię innego odbiorcy paczki. Zawiadomienia
+   o niedoręczeniu (Delivery Status Notification, Failure Notice) pomija w całości: to
+   kopie innych maili z jawnymi nagłówkami.
    Wynik zapisuje w `dane/gmail/allegro_gmail.mbox`.
+
+   Po zmianie reguł nie trzeba nowego eksportu: wynik można przepuścić przez skrypt
+   jeszcze raz (`uv run anonimizuj_gmail.py dane/gmail/allegro_gmail.mbox`).
 
    Na końcu skrypt sprawdza, czy w wyniku nie zostały fragmenty danych, i wypisuje
    same liczby. Jeśli coś zostało, np. nazwisko sklejone z imieniem w linku,
@@ -164,3 +179,35 @@ odtworzyć z maili, które Allegro wysyłało na Gmaila.
    o inne frazy i uruchom skrypt ponownie.
 
 5. Po sprawdzeniu wyniku usuń surowy eksport (`gmail_surowe/` i archiwum z Takeout).
+
+6. Odtwórz zakupy z maili:
+
+   ```bash
+   uv run parsuj_gmail.py              # wynik do dane/gmail/
+   uv run parsuj_gmail.py --porownaj   # i porównanie z danymi z API
+   ```
+
+   Parser czyta potwierdzenia zakupu, wygranych licytacji i płatności (szablony z lat
+   2018–2024 są wypisane w `--help`) i łączy je w zamówienia po numerze zamówienia,
+   a w najstarszych mailach bez numeru po sprzedawcy, numerze oferty i dacie. Anulowania
+   oznacza statusem `ORDER_CANCELLED`, a zwroty wypełniają kolumny zwrotów jak w API.
+   Maile o Allegro Smart! są pomijane: abonament nie jest liczony jako zakup.
+   Sumy pozycji i dostawy są sprawdzane z „RAZEM” i „Kwota za zakupy” z maili, a maile
+   wyglądające na zakupy, których nie udało się sparsować, są wypisywane.
+
+   W `dane/gmail/` powstają `items.csv` (kolumny jak w API plus `source` = `email`;
+   status `BOUGHT` = brak maila o płatności, np. za pobraniem), `items_kept.csv`
+   (z kolumną `source`) i `zakupy.csv`. Zamówienia bez numeru (2018–2019) mają
+   identyfikator `email-<skrót>`.
+
+   `--porownaj` zestawia pozycje z okresu, w którym są oba źródła (od maja 2024),
+   z `dane/allegro_purchases/items.csv`: datę, produkt, ilość, cenę, dostawę i zwroty.
+
+7. Dołącz starsze zakupy do `zakupy.csv` i wykresu:
+
+   ```bash
+   uv run download_purchases.py --rebuild
+   ```
+
+   Szczegóły w sekcji „Wynik”. Dane zapisuje `./zapisz_dane_prywatne.sh` z katalogu
+   głównego repozytorium.

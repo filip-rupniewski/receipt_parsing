@@ -567,6 +567,26 @@ def kept_items(rows: list[dict]) -> list[dict]:
 NBP_CACHE = RAW_DIR / "nbp_rates.json"
 # zakupy.csv, wykres miesięczny, kursy NBP i commit danych: ../common.py
 
+# Zakupy sprzed maja 2024 odtworzone z maili (parsuj_gmail.py). Plik jest opcjonalny:
+# bez niego zakupy.csv i wykres powstają wyłącznie z danych z API.
+GMAIL_KEPT = DATA_DIR / "gmail" / "items_kept.csv"
+
+
+def older_email_items(api_rows: list[dict]) -> list[dict]:
+    """Pozycje z maili sprzed pierwszego zamówienia z API. Dane z API mają
+    pierwszeństwo: okres, w którym są oba źródła, bierzemy tylko z API, a zamówienia
+    o numerze znanym z API pomijamy niezależnie od daty."""
+    if not GMAIL_KEPT.exists():
+        return []
+    api_dates = [str(r["date"]) for r in api_rows if r["date"]]
+    first_api = min(api_dates) if api_dates else None
+    api_ids = {r["order_id"] for r in api_rows}
+    with open(GMAIL_KEPT, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    return [r for r in rows if r["order_id"] not in api_ids
+            and (first_api is None or r["date"] < first_api)]
+
+
 def rebuild_outputs() -> list[dict]:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     # łączymy z poprzednimi pobraniami (Allegro pokazuje tylko ostatnie zakupy
@@ -594,11 +614,19 @@ def rebuild_outputs() -> list[dict]:
         w = csv.DictWriter(f, fieldnames=KEPT_FIELDS)
         w.writeheader()
         w.writerows(kept)
-    simple = common.write_simple_csv(kept, OUTPUT_DIR / "zakupy.csv", NBP_CACHE, "allegro")
+    # zakupy.csv i wykres: pozycje z API + starsze zakupy z maili (jeśli są);
+    # items.csv i items_kept.csv zostają tylko z API
+    older = older_email_items(rows)
+    simple = common.write_simple_csv(kept + older, OUTPUT_DIR / "zakupy.csv", NBP_CACHE,
+                                     "allegro")
     common.write_monthly_chart(simple, OUTPUT_DIR / "wydatki_miesiecznie.png", "Allegro")
     n_ret = sum(1 for r in rows if r.get("returned_quantity") or r.get("refunded_quantity"))
     print(f"Zamówień: {len(orders)}, pozycji: {len(rows)} (zwróconych: {n_ret}), "
           f"zatrzymanych pozycji: {len(kept)} -> {OUTPUT_DIR}/")
+    if older:
+        print(f"Z maili (sprzed pierwszego zamówienia z API): zatrzymanych pozycji "
+              f"{len(older)}, od {min(r['date'] for r in older)[:10]} "
+              f"-> zakupy.csv i wykres")
     if not orders:
         print("Nie rozpoznano żadnych zamówień. Uruchom z --discover i sprawdź "
               f"{DISCOVERY_DIR}/network_log.json (Allegro mogło zmienić format).")
