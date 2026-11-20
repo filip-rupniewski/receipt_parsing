@@ -23,7 +23,8 @@ W zwykłym terminalu, nie przez `!` w Claude Code, bo skrypt pyta o dane w ukryt
 
 ```bash
 cd receipt_downloader/allegro   # z katalogu głównego repozytorium
-uv run anonimizuj_gmail.py
+uv run anonimizuj_gmail.py --zapisz-dane   # pierwszy raz: pytania + zapis w pęku kluczy
+uv run anonimizuj_gmail.py                 # kolejne razy: dane z pęku kluczy
 ```
 
 - Imię, nazwisko i email skrypt proponuje sam (widzisz je częściowo zakryte, np. `J***`). Enter przyjmuje propozycję, a `-` ją pomija.

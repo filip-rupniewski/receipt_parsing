@@ -147,7 +147,7 @@ odtworzyć z maili, które Allegro wysyłało na Gmaila.
 4. Zanonimizuj maile:
 
    ```bash
-   uv run anonimizuj_gmail.py
+   uv run anonimizuj_gmail.py --zapisz-dane   # kolejne razy bez --zapisz-dane
    ```
 
    Skrypt pyta o imię, nazwisko, emaile, telefon, adres, login Allegro i inne frazy.

@@ -13,12 +13,16 @@ Zostają tylko części tekstowe (text/plain, text/html) i nagłówki Date, From
 Subject, Message-ID. Załączniki i obrazki są usuwane (np. faktury PDF
 z adresem nie dałyby się zanonimizować).
 
-Twoje dane są pobierane z pytań (bez echa na ekranie) i nigdzie nie zapisywane.
+Twoje dane są pobierane z pytań (bez echa na ekranie). Z --zapisz-dane trafiają
+do systemowego pęku kluczy (GNOME Keyring / KWallet), a nie do pliku, i kolejne
+uruchomienia biorą je stamtąd bez pytań. Skrypt nigdy nie wypisuje tych wartości.
 Imię, nazwisko i email skrypt sam proponuje na podstawie nagłówków To/Delivered-To.
 Na końcu sprawdza, czy w wyniku nie zostały żadne fragmenty danych, i wypisuje
 same liczby (bez treści), więc wynik można bezpiecznie komuś pokazać.
 
-  uv run anonimizuj_gmail.py                     # najnowszy .mbox z gmail_surowe/
+  uv run anonimizuj_gmail.py --zapisz-dane       # pytania + zapis w pęku kluczy
+  uv run anonimizuj_gmail.py                     # dane z pęku kluczy (albo pytania)
+  uv run anonimizuj_gmail.py --zapomnij-dane     # usuń dane z pęku kluczy
   uv run anonimizuj_gmail.py plik.mbox
   uv run anonimizuj_gmail.py --pokaz-resztki     # pokaż kontekst pozostałości
 """
@@ -26,19 +30,29 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import html
+import json
 import mailbox
+import quopri
 import re
 import sys
 from collections import Counter
 from email import policy
 from email.generator import BytesGenerator
+from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.parser import BytesParser
 from email.utils import formataddr, getaddresses, parseaddr
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+import common  # noqa: E402  (../common.py: dostęp do pęku kluczy)
+
+KEYRING_SERVICE = "receipt_parsing-anonimizacja"
+KEYRING_KEY = "dane_osobowe"
+FIELDS = ("imie", "nazwisko", "email", "telefon", "ulica", "kod", "miasto", "login", "ukryj")
 RAW_DIR = HERE / "gmail_surowe"            # surowy eksport: tylko lokalnie, nigdy w git
 OUT_FILE = HERE / "dane" / "gmail" / "allegro_gmail.mbox"
 
@@ -85,6 +99,7 @@ def stem(s: str) -> str:
 
 
 def word_re(s: str, inflect: bool, exact: bool = False) -> str:
+    inflect = inflect and len(s.strip()) >= 3  # inicjałów nie odmieniamy
     core = flex(stem(s) if inflect else " ".join(s.split()), exact)
     return r"(?<!\w)" + core + (r"\w{0,4}" if inflect else "") + r"(?!\w)"
 
@@ -117,14 +132,21 @@ class Secrets:
         p["email"] = [fold(e.split("@")[0]) for e in self.emails if len(e.split("@")[0]) >= 4]
         p["login"] = [fold(x) for x in self.logins if len(x) >= 4]
         p["ukryte"] = [fold(x) for x in self.extra]
-        if self.phone:
-            p["telefon (cyfry)"] = [self.phone]
-        if self.postal:
-            p["kod pocztowy (cyfry)"] = [self.postal]
         return {k: v for k, v in p.items() if v}
 
+    def digit_probes(self) -> dict[str, re.Pattern]:
+        """Telefon i kod pocztowy: te same cyfry z dowolnymi separatorami,
+        ale nie jako fragment dłuższej liczby."""
+        p = {}
+        if self.phone:
+            p["telefon"] = re.compile(r"(?<!\d)" + r"\W{0,2}".join(self.phone) + r"(?!\d)")
+        if self.postal:
+            p["kod pocztowy"] = re.compile(r"(?<!\d)" + r"\W{0,2}".join(self.postal) + r"(?!\d)")
+        return p
 
-EMAIL_RE = r"[\w.+\-]+(?:@|%40)[\w\-]+(?:\.[\w\-]+)+"
+
+# "=" w części lokalnej: adresy zwrotne/przekierowań (bounce+login=gmail.com@...)
+EMAIL_RE = r"[\w.+\-=]+(?:@|%40)[\w\-]+(?:\.[\w\-]+)+"
 URL_QUERY_RE = r"""(https?://[^\s"'<>?#]+)[?#][^\s"'<>]*"""
 PHONE_RE = (r"(?<![\d+])(?:\+48[\s-]?)?(?:\d{3}[\s-]\d{3}[\s-]\d{3}"
             r"|\d{2}[\s-]\d{3}[\s-]\d{2}[\s-]\d{2})(?!\d)")
@@ -154,7 +176,9 @@ class Redactor:
             rules.append((word_re(s.city, True), "[miasto]", "miasto"))
         # dłuższe frazy najpierw
         for login in sorted(s.logins, key=len, reverse=True):
-            rules.append((word_re(login, False, exact=True), "[login]", "login"))
+            # także z cyframi na końcu (login1, login2023)
+            rules.append((word_re(login, False, exact=True).removesuffix(r"(?!\w)") + r"\d{0,4}(?!\w)",
+                          "[login]", "login"))
         for phrase in sorted(s.extra, key=len, reverse=True):
             rules.append((word_re(phrase, False), "[ukryte]", "ukryte"))
         if s.last:
@@ -165,12 +189,39 @@ class Redactor:
         self.rules = [(re.compile(p, flags), r, label) for p, r, label in rules]
 
     def text(self, s: str) -> str:
-        s = decode_safe_entities(s)
+        s = decode_safe_entities(decode_stray_qp(decode_encoded_words(s)))
         for rx, repl, label in self.rules:
             s, n = rx.subn(repl, s)
             if n:
                 self.counts[label] += n
         return s
+
+
+ENCODED_WORD_RE = re.compile(r"=\?[\w-]+\?[QqBb]\?[^?\s]*\?=")
+QP_HINT_RE = re.compile(r"=\r?\n|=[0-9A-F]{2}")
+
+
+def decode_encoded_words(s: str) -> str:
+    """Nagłówki zakodowane wg RFC 2047 (=?utf-8?q?...?=) w treści, np. w cytowanych mailach."""
+    def rep(m):
+        try:
+            return str(make_header(decode_header(m.group(0))))
+        except Exception:
+            return m.group(0)
+    return ENCODED_WORD_RE.sub(rep, s)
+
+
+def decode_stray_qp(s: str) -> str:
+    """Tekst nadal zakodowany quoted-printable (=3D, =C5=82, łamanie '=' na końcu linii),
+    choć mail tego nie deklaruje, np. cytowane lub przekazane wiadomości. Bez dekodowania
+    dane osobowe są rozerwane i reguły ich nie widzą."""
+    if len(QP_HINT_RE.findall(s)) < 3:
+        return s
+    raw = quopri.decodestring(s.encode("utf-8"))
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("iso-8859-2") if s.isascii() else s
 
 
 ENTITY_RE = re.compile(r"&(#\d+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);")
@@ -218,8 +269,10 @@ def detect_identity(path: Path) -> tuple[str | None, str | None, list[str], int]
                 names[" ".join(name.split())] += 1
     first = last = None
     if names:
-        parts = names.most_common(1)[0][0].split()
-        first, last = parts[0], parts[-1]
+        parts = [w.strip(".,") for w in names.most_common(1)[0][0].split()]
+        # inicjał ("Jan K.") to nie nazwisko - pasowałby do każdego słowa na tę literę
+        first = parts[0] if len(parts[0]) >= 3 else None
+        last = parts[-1] if len(parts[-1]) >= 3 else None
     top = addrs.most_common(1)[0][1] if addrs else 0
     emails = [a for a, c in addrs.items() if c >= max(2, top // 10)]
     return first, last, emails, n
@@ -280,8 +333,9 @@ def part_text(part: EmailMessage) -> str:
         return raw.decode(part.get_content_charset() or "utf-8", errors="replace")
 
 
-def redact_message(msg: EmailMessage, r: Redactor) -> tuple[EmailMessage, str]:
-    """Zwraca zanonimizowaną kopię i jej tekst (do sprawdzenia pozostałości)."""
+def redact_message(msg: EmailMessage, r: Redactor) -> tuple[EmailMessage, list[tuple[str, str]]]:
+    """Zwraca zanonimizowaną kopię i jej teksty [(nagłówek lub typ części, tekst)]
+    do sprawdzenia pozostałości."""
     texts = []
     out = EmailMessage(policy=OUT_POLICY)
     for h in KEEP_HEADERS:
@@ -295,19 +349,22 @@ def redact_message(msg: EmailMessage, r: Redactor) -> tuple[EmailMessage, str]:
             val = formataddr((r.text(name), addr))
         elif h == "Subject":
             val = r.text(val)
+        elif h == "Message-ID":
+            # identyfikator bywa zbudowany z adresu odbiorcy - zostaje tylko skrót
+            val = "<" + hashlib.sha256(val.strip().encode()).hexdigest()[:32] + "@anon>"
         out[h] = val
-        texts.append(val)
+        texts.append((h, val))
 
     if not keep_part(msg) and not msg.is_multipart():
         out.set_content("[treść nietekstowa usunięta]\n")
-        return out, "\n".join(texts)
+        return out, texts
 
     prune(msg)
     for part in msg.walk():
         if part.is_multipart():
             continue
         new = r.text(part_text(part))
-        texts.append(new)
+        texts.append((part.get_content_type(), new))
         part.set_content(new, subtype=part.get_content_subtype(), charset="utf-8",
                          cte="quoted-printable")
     # przenieś strukturę MIME do nowej wiadomości (bez reszty nagłówków)
@@ -316,20 +373,93 @@ def redact_message(msg: EmailMessage, r: Redactor) -> tuple[EmailMessage, str]:
     if msg["Content-Transfer-Encoding"]:
         out["Content-Transfer-Encoding"] = str(msg["Content-Transfer-Encoding"])
     out.set_payload(msg.get_payload())
-    return out, "\n".join(texts)
+    return out, texts
 
 
-def leftovers(text: str, probes: dict[str, list[str]]) -> list[tuple[str, int]]:
-    folded = fold(text)
-    digits = re.sub(r"\D", "", text)
+def leftovers(segments: list[tuple[str, str]], probes: dict[str, list[str]],
+              digit_probes: dict[str, re.Pattern]):
+    """Znalezione pozostałości: [(etykieta, miejsce, tekst po fold(), początek, koniec)]."""
     hits = []
-    for label, vals in probes.items():
-        hay = digits if "cyfry" in label else folded
-        for v in vals:
-            i = hay.find(v)
-            if i >= 0:
-                hits.append((label, i if hay is folded else -1))
+    for where, text in segments:
+        folded = fold(text)  # ta sama długość co text
+        for label, vals in probes.items():
+            for v in vals:
+                i = folded.find(v)
+                if i >= 0:
+                    hits.append((label, where, folded, i, i + len(v)))
+        for label, rx in digit_probes.items():
+            m = rx.search(folded)
+            if m:
+                hits.append((label, where, folded, m.start(), m.end()))
     return hits
+
+
+SAFE_WORDS = {"http", "https", "www", "allegro", "allegromail", "pl", "com", "net", "mailto",
+              "gmail", "href", "src", "img", "alt", "title", "span", "div", "td", "tr", "br", "p",
+              "a", "b", "strong", "style", "class", "id", "user", "uzytkownik", "login", "email",
+              "mail", "nick", "kupujacy", "sprzedajacy", "adres", "dostawy", "dla", "pan", "pani",
+              "witaj", "czesc", "dzien", "dobry", "ul", "tel", "telefon", "kod", "anon"}
+
+
+def shape(folded: str, start: int, end: int, width: int = 30) -> str:
+    """Kształt otoczenia pozostałości bez treści: litery -> a, cyfry -> 9.
+    Zostają tylko znaczniki [..], interpunkcja i słowa techniczne z SAFE_WORDS."""
+    def mask_run(t: str) -> str:
+        out = []
+        for tok in re.findall(r"\[[^\]\s]{1,16}\]|[^\W\d_]+|\d+|.", t, re.S):
+            if tok.startswith("[") and tok.endswith("]") and len(tok) > 2:
+                out.append(tok)
+            elif tok.isalpha():
+                out.append(tok if tok in SAFE_WORDS else "a" * min(len(tok), 3))
+            elif tok.isdigit():
+                out.append("9")
+            else:
+                out.append({"\n": "⏎", "\r": "", "\t": " "}.get(tok, tok))
+        return "".join(out)
+    return (mask_run(folded[max(0, start - width):start]) + "«X»"
+            + mask_run(folded[end:end + width]))
+
+
+# --- pęk kluczy --------------------------------------------------------------
+
+def load_stored() -> dict | None:
+    kr = common._keyring()
+    raw = kr.get_password(KEYRING_SERVICE, KEYRING_KEY) if kr else None
+    return json.loads(raw) if raw else None
+
+
+def save_stored(vals: dict) -> None:
+    kr = common._keyring()
+    if kr is None:
+        print("Brak systemowego pęku kluczy - dane nie zostały zapisane.", file=sys.stderr)
+        return
+    kr.set_password(KEYRING_SERVICE, KEYRING_KEY,
+                    json.dumps({k: v for k, v in vals.items() if v}, ensure_ascii=False))
+    print(f"Zapisano w pęku kluczy (usługa '{KEYRING_SERVICE}').")
+
+
+def forget_stored() -> None:
+    kr = common._keyring()
+    try:
+        if kr:
+            kr.delete_password(KEYRING_SERVICE, KEYRING_KEY)
+        print("Usunięto dane z pęku kluczy.")
+    except Exception:
+        print("W pęku kluczy nie było zapisanych danych.")
+
+
+def ask_all(first: str | None, last: str | None, emails: list[str]) -> dict:
+    return {
+        "imie": ask("Imię", first),
+        "nazwisko": ask("Nazwisko", last),
+        "email": ask("Twoje adresy email, po przecinku", ", ".join(emails) or None),
+        "telefon": ask("Telefon"),
+        "ulica": ask("Ulica, bez numeru i bez 'ul.' (np. Jana Pawła II)"),
+        "kod": ask("Kod pocztowy"),
+        "miasto": ask("Miasto"),
+        "login": ask("Login Allegro (może być kilka, po przecinku)"),
+        "ukryj": ask("Inne frazy do ukrycia, po przecinku (np. drugi adres)"),
+    }
 
 
 def main() -> int:
@@ -338,11 +468,19 @@ def main() -> int:
     ap.add_argument("-o", "--out", type=Path, default=OUT_FILE)
     ap.add_argument("--pokaz-resztki", action="store_true",
                     help="wypisz kontekst znalezionych pozostałości (zawiera Twoje dane!)")
+    ap.add_argument("--diagnoza", action="store_true",
+                    help="pokaż kształt otoczenia pozostałości bez Twoich danych (można komuś wkleić)")
+    ap.add_argument("--zapisz-dane", action="store_true",
+                    help="zapytaj o dane i zapisz je w pęku kluczy (nadpisuje poprzednie)")
+    ap.add_argument("--zapomnij-dane", action="store_true", help="usuń dane z pęku kluczy i zakończ")
     ap.add_argument("--bez-pytan", action="store_true",
                     help="nie pytaj, użyj tylko wykrytych danych i podanych opcji")
-    for opt in ("imie", "nazwisko", "email", "telefon", "ulica", "kod", "miasto", "login", "ukryj"):
+    for opt in FIELDS:
         ap.add_argument(f"--{opt}", help=argparse.SUPPRESS)
     args = ap.parse_args()
+    if args.zapomnij_dane:
+        forget_stored()
+        return 0
 
     src = args.mbox
     if src is None:
@@ -356,40 +494,55 @@ def main() -> int:
     first, last, emails, n = detect_identity(src)
     print(f"Maili: {n}")
 
+    stored = None if args.zapisz_dane else load_stored()
+    if stored is not None:
+        print("Dane z pęku kluczy:", ", ".join(k for k in FIELDS if stored.get(k)) or "brak")
+        vals = stored
+    elif args.bez_pytan:
+        vals = {"imie": first, "nazwisko": last, "email": ", ".join(emails) or None}
+    else:
+        vals = ask_all(first, last, emails)
+        if args.zapisz_dane:
+            save_stored(vals)
+    for k in FIELDS:  # opcje z linii poleceń mają pierwszeństwo
+        if getattr(args, k):
+            vals[k] = getattr(args, k)
+
     s = Secrets()
-    interactive = not args.bez_pytan
-    s.first = args.imie or (ask("Imię", first) if interactive else first)
-    s.last = args.nazwisko or (ask("Nazwisko", last) if interactive else last)
-    det_emails = ", ".join(emails) or None
-    s.emails = split_list(args.email or (ask("Twoje adresy email, po przecinku", det_emails)
-                                         if interactive else det_emails))
-    s.phone = only_digits(args.telefon or (ask("Telefon") if interactive else None))
-    s.street = args.ulica or (ask("Ulica, bez numeru i bez 'ul.' (np. Jana Pawła II)") if interactive else None)
-    s.postal = only_digits(args.kod or (ask("Kod pocztowy") if interactive else None))
-    s.city = args.miasto or (ask("Miasto") if interactive else None)
-    s.logins = split_list(args.login or (ask("Login Allegro (może być kilka, po przecinku)") if interactive else None))
+    s.first = vals.get("imie")
+    s.last = vals.get("nazwisko")
+    s.emails = split_list(vals.get("email"))
+    s.phone = only_digits(vals.get("telefon"))
+    s.street = vals.get("ulica")
+    s.postal = only_digits(vals.get("kod"))
+    s.city = vals.get("miasto")
+    s.logins = split_list(vals.get("login"))
     s.logins += [e.split("@")[0] for e in s.emails if len(e.split("@")[0]) >= 5]
-    s.extra = split_list(args.ukryj or (ask("Inne frazy do ukrycia, po przecinku (np. drugi adres)")
-                                        if interactive else None))
+    s.extra = split_list(vals.get("ukryj"))
     if s.postal and len(s.postal) != 5:
         print("Kod pocztowy powinien mieć 5 cyfr - pomijam.", file=sys.stderr)
         s.postal = None
 
     r = Redactor(s)
     probes = s.probes()
+    digit_probes = s.digit_probes()
     left: Counter[str] = Counter()
+    shapes: Counter[tuple[str, str, str]] = Counter()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     tmp = args.out.with_suffix(".mbox.part")
     written = 0
     with open(tmp, "wb") as f:
         gen = BytesGenerator(f, mangle_from_=True, policy=OUT_POLICY)
         for i, msg in enumerate(read_mbox(src), 1):
-            out, text = redact_message(msg, r)
-            for label, pos in leftovers(text, probes):
+            out, segments = redact_message(msg, r)
+            hits = leftovers(segments, probes, digit_probes)
+            for label in {h[0] for h in hits}:
                 left[label] += 1
+            for label, where, folded, a, b in hits:
                 if args.pokaz_resztki:
-                    ctx = fold(text)[max(0, pos - 40):pos + 40] if pos >= 0 else "(ciąg cyfr)"
-                    print(f"  mail {i}, {label}: …{ctx!r}…")
+                    print(f"  mail {i}, {label}, {where}: …{folded[max(0, a - 40):b + 40]!r}…")
+                if args.diagnoza:
+                    shapes[(label, where, shape(folded, a, b))] += 1
             f.write(b"From MAILER-DAEMON Thu Jan  1 00:00:00 1970\n")
             gen.flatten(out)
             f.write(b"\n")
@@ -404,7 +557,17 @@ def main() -> int:
               " i polskich znaków, także wewnątrz innych słów, więc mogą być fałszywe alarmy):")
         for k, v in left.most_common():
             print(f"  {k}: {v}")
-        print("Szczegóły (z Twoimi danymi, tylko na ekran): --pokaz-resztki")
+        if args.diagnoza:
+            print("\nDiagnoza (bez Twoich danych: «X» = pozostałość, a = litery, 9 = cyfry):")
+            for label in left:
+                rows = [(k, c) for k, c in shapes.items() if k[0] == label]
+                rows.sort(key=lambda kc: -kc[1])
+                print(f"  {label}: {len(rows)} różnych kształtów")
+                for (_, where, sh), c in rows[:8]:
+                    print(f"    {c:5d}× {where}: {sh!r}")
+        else:
+            print("Kształt otoczenia bez Twoich danych: --diagnoza;"
+                  " pełny kontekst (z danymi, tylko na ekran): --pokaz-resztki")
         return 2
     print("Sprawdzenie: w wyniku nie zostały żadne fragmenty podanych danych.")
     return 0
