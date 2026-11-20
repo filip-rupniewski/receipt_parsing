@@ -42,7 +42,9 @@ import json
 import mailbox
 import quopri
 import re
+import shutil
 import sys
+import zipfile
 from collections import Counter
 from email import policy
 from email.generator import BytesGenerator
@@ -192,10 +194,26 @@ class Redactor:
                           "[login]", "login"))
         for phrase in sorted(s.extra, key=len, reverse=True):
             rules.append((word_re(phrase, False), "[ukryte]", "ukryte"))
+        # sklejone bez spacji, np. „(JanKowalski)”, „jan.kowalski” poza adresem email
+        if s.first and s.last and len(s.first) >= 3 and len(s.last) >= 3:
+            for a, b in ((s.first, s.last), (s.last, s.first)):
+                rules.append((flex(stem(a)) + r"\w{0,4}[\s._-]?" + flex(stem(b)) + r"\w{0,4}",
+                              "[imię] [nazwisko]", "imię i nazwisko"))
         if s.last:
             rules.append((word_re(s.last, True), "[nazwisko]", "nazwisko"))
         if s.first:
             rules.append((word_re(s.first, True), "[imię]", "imię"))
+            if len(s.first) >= 3:  # imię doklejone do poprzedniego słowa, tuż przed nazwiskiem
+                rules.append((flex(s.first) + r"\w{0,4}(?=\W{0,3}\[nazwisko\])", "[imię]", "imię"))
+        if s.city and len(s.city) >= 3:
+            # miasto doklejone do numeru domu („5Warszawa”) albo w dłuższej odmianie
+            rules.append((r"(?<![^\W\d_])" + flex(stem(s.city)) + r"\w{0,6}(?!\w)", "[miasto]", "miasto"))
+            rules.append((r"(?<=\[kod pocztowy\]\s)" + flex(stem(s.city)) + r"\w*", "[miasto]", "miasto"))
+        for login in sorted(s.logins, key=len, reverse=True):
+            if len(login) >= 5:  # login doklejony do powitania („witajlogin”)
+                rules.append((r"(?<=witaj)" + flex(login, exact=True) + r"\w{0,4}", "[login]", "login"))
+        # resztka loginu lub imienia doklejona przed znacznikiem: „witaj xyz[imię] [nazwisko]”
+        rules.append((r"(?<=witaj )[\w.-]+(?=\[imię\])", "[login]", "login"))
         flags = re.IGNORECASE
         self.rules = [(re.compile(p, flags), r, label) for p, r, label in rules]
 
@@ -215,15 +233,22 @@ class Redactor:
 # Ukrywamy całą treść takiej sekcji, od nagłówka do nagłówka następnej sekcji.
 SECTION_START_RE = re.compile(
     r"(?i)^(dane odbiorcy( przesyłki)?|dane do faktury|adres punktu odbioru|punkt odbioru"
-    r"|adres dostawy|adres do wysyłki|dane kupującego\b.*|odbiorca|odbiór w punkcie)\W*$")
+    r"|adres dostawy|adres do wysyłki|dane kupującego\b.*|odbiorca|odbiór w punkcie|kupujący"
+    r"|wiadomość od kupującego|.{0,40}\bna adres)\W*$")
 SECTION_END_RE = re.compile(
     r"(?i)^(numer telefonu( odbiorcy)?|adres punktu odbioru|dane odbiorcy( przesyłki)?"
     r"|dane sprzedając\w*|dane do faktury|dane kupującego\b.*|przydatne informacje"
     r"|przewidywany czas dostawy|kod odbioru|przewoźnik i numer przesyłki"
     r"|twoja wiadomość dla sprzedającego|wiadomości dla sprzedających|metoda płatności"
     r"|numer zamówienia|zamówienie|sposób dostawy|razem|kupione .*|masz pytania.*|pozdrawiamy"
-    r"|od kogo|tytuł wpłaty)\W*$")
-SECTION_MAX_NODES = 8  # zabezpieczenie: sekcja adresowa nigdy nie jest dłuższa
+    r"|od kogo|tytuł wpłaty"
+    # stare szablony (2008-2018): nagłówki kolejnych części maila - sekcja adresowa
+    # nie może przejść na blok następnego sprzedawcy
+    r"|sprzedający|transakcj[ae]|aukcj[ae]|kwota.*|karta płatności|sposób i koszt dostawy"
+    r"|twoje dane|dane transakcji|razem do zapłaty.*|wiadomość dla sprzedającego"
+    r"|dane (kontaktowe )?sprzedaj\S*.*|poniżej znajdziesz.*|zapłać .*|płać wygodniej.*"
+    r"|faktura vat|data wypełnienia|płacący|odbiorca|metoda płatności)\W*$")
+SECTION_MAX_NODES = 14  # zabezpieczenie: sekcja adresowa nigdy nie jest dłuższa
 # „Paczkomat InPost, Polna 5” -> „Paczkomat InPost, [ukryte]”, a kilka węzłów
 # dalej opis miejsca („Przy budynku…”)
 PICKUP_INLINE_RE = re.compile(
@@ -231,7 +256,7 @@ PICKUP_INLINE_RE = re.compile(
 PICKUP_HINT_RE = re.compile(
     r"(?i)^(przy|obok|naprzeciw|wejście|stacja|sklep|budynek|w budynku|teren|na terenie"
     r"|parking|wewnątrz)\b")
-POSTAL_RE = re.compile(r"(?<!\d)\d{2}-\d{3}(?!\d)")  # adres punktu w kolejnym węźle
+POSTAL_RE = re.compile(r"(?<![\w-])\d{2}-\d{3}(?![\w-])")  # adres punktu w kolejnym węźle
 NODE_SPLIT_RE = re.compile(r"(<[^>]*>|\n)")
 # nowsze szablony oznaczają adres atrybutem, np. data-cy="generalDelivery.address.street"
 ADDRESS_TAG_RE = re.compile(r"""(?i)<[^>]*\bdata-cy\s*=\s*["'][^"']*address""")
@@ -244,6 +269,7 @@ def mask_sections(s: str, counts: Counter | None = None) -> str:
     left = 0        # ile węzłów sekcji jeszcze ukryć
     hint_left = 0   # w ilu węzłach po paczkomacie szukać opisu miejsca
     hidden = 0
+    prev_node = ""
     mask_next = False  # następny węzeł to adres (po znaczniku z data-cy=…address…
     #                    albo po „Paczkomat InPost,” z adresem w osobnym znaczniku)
     for i in range(0, len(parts), 2):  # parzyste indeksy: tekst, nieparzyste: separatory
@@ -260,9 +286,13 @@ def mask_sections(s: str, counts: Counter | None = None) -> str:
             continue
         if left and SECTION_END_RE.match(node):
             left = 0
-        if SECTION_START_RE.match(node):
+        if SECTION_START_RE.match(node) and not (
+                node.lower() == "kupujący" and prev_node.lower().startswith("koszt przesyłki")):
+            # „Koszt przesyłki pokrywa / Kupujący” (stare maile) to nie sekcja z danymi
             left = SECTION_MAX_NODES
+            prev_node = node
             continue
+        prev_node = node
         if left:
             parts[i] = "[ukryte]"
             left -= 1
@@ -284,6 +314,51 @@ def mask_sections(s: str, counts: Counter | None = None) -> str:
                 hidden += 1
     if counts is not None and hidden:
         counts["sekcje adresowe"] += hidden
+    return mask_addresses(parts, counts)
+
+
+# Adresy poza sekcjami, np. w wiadomościach od kupujących albo w starszych szablonach:
+# wiersz z kodem pocztowym („00-950 Miasto” albo „Ulica 5, 00-950 Miasto”), wiersz
+# z ulicą nad nim i imię z nazwiskiem nad ulicą (poza danymi sprzedającego).
+POSTAL_LINE_RE = re.compile(r"(?:^|,\s*)\d{2}-\d{3}(?:\s+\S.*)?$")
+STREET_LINE_RE = re.compile(r"^(?:(?:ul|al|os|pl)\.\s*)?\S.{0,50}\s\d+[a-zA-Z]?(?:\s*/\s*\d+[a-zA-Z]?)?"
+                            r"(?:\s*(?:m|lok)\.?\s*\d+)?,?$")
+PERSON_LINE_RE = re.compile(r"^[A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]+(?:[ -][A-ZĄĆĘŁŃÓŚŹŻ][\wąćęłńóśźż-]+){1,2}$")
+SELLER_SECTION_RE = re.compile(r"(?i)^dane sprzedając|sprzedający\b")
+QUOTE_RE = re.compile(r"^(?:\s|>|&gt;|\|)*(?:>|&gt;)\s*")
+KEEP_ADDRESS_RE = re.compile(r"60-166|61-569|Grunwaldzk|Wierzbięcice|KRS")  # stopka Allegro
+
+
+def mask_addresses(parts: list[str], counts: Counter | None = None) -> str:
+    # cytaty w odpowiedziach („> > ul. …”): dopasowujemy tekst bez znaków cytowania
+    nodes = [i for i in range(0, len(parts), 2) if QUOTE_RE.sub("", parts[i]).strip(" \t\r\xa0|")]
+    text = {i: QUOTE_RE.sub("", parts[i]).strip(" \t\r\xa0|") for i in nodes}
+
+    def hide(i: int) -> None:
+        q = QUOTE_RE.match(parts[i])
+        parts[i] = (q[0] if q else "") + "[ukryte]"
+
+    hidden = 0
+    for k, i in enumerate(nodes):
+        node = text[i]
+        if not POSTAL_LINE_RE.search(node) or not POSTAL_RE.search(node) \
+                or KEEP_ADDRESS_RE.search(node) or len(node) > 80:
+            continue
+        hide(i)
+        hidden += 1
+        street = k > 0 and STREET_LINE_RE.match(text[nodes[k - 1]]) \
+            and not POSTAL_RE.search(text[nodes[k - 1]])
+        if street:
+            hide(nodes[k - 1])
+            hidden += 1
+        # imię i nazwisko nad adresem, chyba że to dane sprzedającego (firma, publiczne)
+        p = k - (2 if street else 1)
+        seller = any(SELLER_SECTION_RE.search(text[nodes[j]]) for j in range(max(0, p - 4), p))
+        if p >= 0 and not seller and PERSON_LINE_RE.match(text[nodes[p]]):
+            hide(nodes[p])
+            hidden += 1
+    if counts is not None and hidden:
+        counts["adresy"] += hidden
     return "".join(parts)
 
 
@@ -436,7 +511,10 @@ def part_text(part: EmailMessage) -> str:
         return part.get_content()
     except Exception:
         raw = part.get_payload(decode=True) or b""
-        return raw.decode(part.get_content_charset() or "utf-8", errors="replace")
+        try:
+            return raw.decode(part.get_content_charset() or "utf-8", errors="replace")
+        except LookupError:  # nieznana nazwa kodowania w starych mailach
+            return raw.decode("utf-8", errors="replace")
 
 
 def redact_message(msg: EmailMessage, r: Redactor) -> tuple[EmailMessage, list[tuple[str, str]]]:
@@ -575,9 +653,36 @@ def ask_all(first: str | None, last: str | None, emails: list[str]) -> dict:
     }
 
 
+def mbox_from_zips(zips: list[Path]) -> Path:
+    """Wypakowuje pliki .mbox z archiwów Takeout do gmail_surowe/ (katalog poza
+    wszystkimi repozytoriami). Takeout dzieli duże eksporty na kilka archiwów
+    (…-1-001.zip, …-1-002.zip), a etykieta może dać kilka plików .mbox: wtedy
+    są sklejane w jeden plik."""
+    RAW_DIR.mkdir(exist_ok=True)
+    out = RAW_DIR / (zips[0].stem + ".mbox")
+    members = 0
+    with open(out, "wb") as f:
+        for z in zips:
+            with zipfile.ZipFile(z) as zf:
+                for name in zf.namelist():
+                    if name.lower().endswith(".mbox"):
+                        with zf.open(name) as src:
+                            shutil.copyfileobj(src, f, 1 << 20)
+                        f.write(b"\n")
+                        members += 1
+    if not members:
+        sys.exit("W archiwum nie ma pliku .mbox (Takeout/Poczta/*.mbox).")
+    out.chmod(0o600)
+    print(f"Wypakowano {members} plik(ów) .mbox z {len(zips)} archiwum(ów) do "
+          f"{out.relative_to(HERE)}. Po anonimizacji usuń archiwa .zip i katalog {RAW_DIR.name}/.")
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mbox", nargs="?", type=Path, help=f"plik .mbox (domyślnie najnowszy w {RAW_DIR.name}/)")
+    ap.add_argument("mbox", nargs="*", type=Path,
+                    help=f"plik .mbox albo archiwum (archiwa) .zip z Takeout "
+                         f"(domyślnie najnowszy .mbox w {RAW_DIR.name}/)")
     ap.add_argument("-o", "--out", type=Path, default=OUT_FILE)
     ap.add_argument("--pokaz-resztki", action="store_true",
                     help="wypisz kontekst znalezionych pozostałości (zawiera Twoje dane!)")
@@ -595,8 +700,14 @@ def main() -> int:
         forget_stored()
         return 0
 
-    src = args.mbox
-    if src is None:
+    if args.mbox and all(p.suffix.lower() == ".zip" for p in args.mbox):
+        src = mbox_from_zips(args.mbox)
+    elif len(args.mbox) == 1:
+        src = args.mbox[0]
+    elif args.mbox:
+        print("Podaj jeden plik .mbox albo same archiwa .zip.", file=sys.stderr)
+        return 1
+    else:
         found = sorted(RAW_DIR.glob("**/*.mbox"), key=lambda p: p.stat().st_mtime)
         if not found:
             print(f"Brak pliku .mbox w {RAW_DIR}/ - podaj ścieżkę.", file=sys.stderr)
@@ -644,6 +755,7 @@ def main() -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     tmp = args.out.with_suffix(".mbox.part")
     written = bounces = 0
+    years: Counter[str] = Counter()
     with open(tmp, "wb") as f:
         gen = BytesGenerator(f, mangle_from_=True, policy=OUT_POLICY)
         for i, msg in enumerate(read_mbox(src), 1):
@@ -651,6 +763,8 @@ def main() -> int:
                 bounces += 1
                 continue
             out, segments = redact_message(msg, r)
+            m = re.search(r"\b(19|20)\d\d\b", header_str(msg, "Date"))
+            years[m[0] if m else "bez daty"] += 1
             hits = leftovers(segments, probes, digit_probes)
             for label in {h[0] for h in hits}:
                 left[label] += 1
@@ -669,6 +783,7 @@ def main() -> int:
     print(f"\nZapisano {written} maili: {args.out.relative_to(HERE) if args.out.is_relative_to(HERE) else args.out}")
     if bounces:
         print(f"Pominięto {bounces} zawiadomień o niedoręczeniu (kopie innych maili).")
+    print("W latach: " + ", ".join(f"{y}: {c}" for y, c in sorted(years.items())))
     print("Podmiany:", ", ".join(f"{k} {v}" for k, v in r.counts.most_common()) or "brak")
     if left:
         print("UWAGA - maile, w których zostały fragmenty danych (porównanie bez wielkości liter"

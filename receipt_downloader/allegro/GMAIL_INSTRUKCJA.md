@@ -4,18 +4,19 @@ Ta instrukcja zaczyna się w momencie, gdy Google Takeout przysłał maila z lin
 do pobrania. Wcześniejsze kroki (etykieta `allegro-eksport` w Gmailu i zlecenie
 eksportu) są opisane w README, w sekcji „Zakupy sprzed 2024 z maili (Gmail)”.
 
-## 1. Pobierz i rozpakuj eksport
+## 1. Pobierz eksport
 
-1. Otwórz link z maila od Google („Twoje dane Google są gotowe do pobrania”) i pobierz archiwum `.zip`.
-   Link jest ważny około tygodnia.
-2. Rozpakuj archiwum. Plik `.mbox` jest w `Takeout/Poczta/` (albo `Takeout/Mail/`), np. `allegro-eksport.mbox`.
-3. Przenieś plik `.mbox` do katalogu:
+1. Otwórz link z maila od Google („Twoje dane Google są gotowe do pobrania”) i pobierz archiwum `.zip`
+   (przy dużym eksporcie kilka: `…-1-001.zip`, `…-1-002.zip`). Link jest ważny około tygodnia.
+2. Przenieś archiwa do katalogu:
 
    ```
    receipt_downloader/allegro/gmail_surowe/
    ```
 
-   Katalog jest w `.gitignore` i nie ma go w `zapisz_dane_prywatne.sh`, więc surowy plik nie trafi do żadnego repozytorium.
+   Katalog jest w `.gitignore` i nie ma go w `zapisz_dane_prywatne.sh`, więc surowe dane nie trafią
+   do żadnego repozytorium. **Nie kładź ich w `dane/`**: ten katalog `zapisz_dane_prywatne.sh` zapisuje
+   w całości.
 
 ## 2. Zanonimizuj maile
 
@@ -23,14 +24,21 @@ W zwykłym terminalu, nie przez `!` w Claude Code, bo skrypt pyta o dane w ukryt
 
 ```bash
 cd receipt_downloader/allegro   # z katalogu głównego repozytorium
-uv run anonimizuj_gmail.py --zapisz-dane   # pierwszy raz: pytania + zapis w pęku kluczy
-uv run anonimizuj_gmail.py                 # kolejne razy: dane z pęku kluczy
+uv run anonimizuj_gmail.py --zapisz-dane gmail_surowe/takeout-*.zip   # pytania + zapis w pęku kluczy
+uv run anonimizuj_gmail.py gmail_surowe/takeout-*.zip                 # kolejne razy: dane z pęku kluczy
 ```
 
+- Skrypt sam wypakuje pliki `.mbox` z archiwów do `gmail_surowe/` (kilka archiwów skleja w jeden plik).
+- **Eksport sięga wielu lat wstecz, więc odpowiedz na pytania od nowa (`--zapisz-dane`)** i podaj także
+  dane z dawnych lat: stare adresy email, stare numery telefonów, poprzednie loginy Allegro
+  (po przecinku), a poprzednie adresy (ulica, kod, miasto) przy pytaniu „Inne frazy do ukrycia”.
+  Skrypt zna tylko to, co mu podasz. Adresy w typowych sekcjach (dane odbiorcy, dane do faktury,
+  punkt odbioru, dane kupujących) ukrywa też bez tego, ale reszty nie.
 - Imię, nazwisko i email skrypt proponuje sam (widzisz je częściowo zakryte, np. `J***`). Enter przyjmuje propozycję, a `-` ją pomija.
 - Potem podaj telefon, ulicę (bez `ul.` i bez numeru), kod pocztowy, miasto i login Allegro.
   Jeśli mieszkałeś pod kilkoma adresami, drugi adres wpisz przy pytaniu „Inne frazy do ukrycia”, np. `Kwiatowa, 31-123, Kraków`.
-- Na końcu skrypt wypisze liczbę podmian i wynik sprawdzenia.
+- Na końcu skrypt wypisze liczbę maili w kolejnych latach, liczbę podmian i wynik sprawdzenia.
+  Sprawdź, czy liczba maili i najstarszy rok zgadzają się z tym, co widać w Gmailu.
 
 **Jeśli skrypt zgłosi pozostałości** (kod wyjścia 2, komunikat „UWAGA”):
 
@@ -43,6 +51,15 @@ Taką frazę wpisz przy pytaniu „Inne frazy do ukrycia” i uruchom skrypt pon
 Pozostałości, które są fałszywym alarmem (np. słowo zaczynające się jak Twoje imię), możesz zignorować.
 
 Wynik: `dane/gmail/allegro_gmail.mbox`.
+
+Rozpoznanie (szablony maili w latach, maile, których parser nie zna, adresy, które zostały):
+
+```bash
+uv run rozpoznanie_gmail.py
+```
+
+Jeśli parser już istnieje, a nowy eksport sięga dalej wstecz, poproś Claude o obsługę szablonów
+oznaczonych „??” i o sprawdzenie sekcji z kodami pocztowymi z końca raportu.
 
 ## 3. Posprzątaj
 

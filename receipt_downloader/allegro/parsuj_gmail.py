@@ -3,10 +3,21 @@ Odtwarza zakupy na Allegro z zanonimizowanego eksportu maili z Gmaila
 (dane/gmail/allegro_gmail.mbox, tworzy go anonimizuj_gmail.py).
 
 Strona „Kupione” pokazuje zamówienia dopiero od maja 2024, a maile od Allegro
-sięgają 2018 roku. Skrypt czyta potwierdzenia zakupu, wygranych licytacji
+sięgają 2008 roku. Skrypt czyta potwierdzenia zakupu, wygranych licytacji
 i płatności, łączy je w zamówienia, a potem oznacza anulowania i zwroty.
 
 Obsługiwane szablony (tematy maili, od najstarszych):
+  * „Kupiłeś (przedmiot|parę|komplet) przez Kup Teraz - nr: N - <tytuł>”  2008-2017,
+  * „Wygrałeś aukcję: N - …”, „Wygrałeś licytację: N - …”  2009-2017,
+  * „Formularz opcji dostawy dla transakcji nr N”        2009-2010 (bez ceny),
+  * „Wybrałeś sposób zapłaty i dostawy w aukcji … / Twoich zakupów”  2010-2017
+    (sprzedawca, pozycje, „Kwota za zakupy”, dostawa; dla licytacji jedyny mail
+    o zakupie - przy kilku pozycjach bez ich cen),
+  * płatności: „Płacę z Allegro. Sprzedający otrzymał…” (2010), „Sprzedający X
+    otrzymał Twoją wpłatę” w starym układzie (2010-2018), „Twoja wpłata została
+    przekazana” (2017-2018),
+  * „Sprzedający wystąpił o zwrot prowizji od serwisu”   2008-2012 (zakup
+    nieopłacony = anulowany, przedmiot odesłany = zwrot),
   * „Kupiłeś <tytuł> (<nr oferty>) od <sprzedawca>”      2018-2021, jedna pozycja
     (do 2019 bez numeru zamówienia i dostawy - uzupełniają je kolejne maile),
   * „Kupiłeś przedmioty od <sprzedawca>”                 2018-2020,
@@ -14,7 +25,7 @@ Obsługiwane szablony (tematy maili, od najstarszych):
   * „Kupiłeś N przedmioty od <sprzedawca>”               2020-2021,
   * „Kupiłeś i zapłaciłeś: <tytuł> [+ N innych]”          2021-2024,
   * „Kupiłeś <tytuł> [+ N innych] od <sprzedawca>”       2022-2024 (płatność później),
-  * „Wygrałeś licytację [przedmiotu] …”                  2018-2024,
+  * „Wygrałeś licytację [przedmiotu] …”                  2017-2024,
   * płatności: „Sprzedający X otrzymał Twoją wpłatę”, „Sprzedający otrzymali
     Twoją wpłatę”, „Zapłaciłeś X zł za …”,
   * anulowania: „Twój zakup od X został anulowany”,
@@ -128,11 +139,18 @@ def mail_lines(msg: Message) -> list[str]:
     if part is None:
         return []
     raw = part.get_payload(decode=True) or b""
-    s = raw.decode(part.get_content_charset() or "utf-8", errors="replace")
+    try:  # stare maile: windows-1250, iso-8859-2, czasem nieznana nazwa kodowania
+        s = raw.decode(part.get_content_charset() or "utf-8", errors="replace")
+    except LookupError:
+        s = raw.decode("utf-8", errors="replace")
     if part.get_content_subtype() == "html":
         p = _HtmlText()
         p.feed(s)
         s = "".join(p.out)
+    # maile z 2008-2010 mają w Gmailu polskie znaki zamienione na znak zastępczy (U+FFFD),
+    # zapisany jeszcze raz w złym kodowaniu („ďż˝”); „zďż˝” to „zł”
+    s = s.replace("ďż˝", "\ufffd")
+    s = re.sub(r"(\d) ?z\ufffd", r"\1 zł", s)
     lines = (" ".join(x.replace("‌", "").split()) for x in s.split("\n"))
     return [x for x in lines if x and x != "|"]
 
@@ -205,10 +223,17 @@ KINDS = [  # (rodzaj, wzorzec tematu); kolejność ma znaczenie
     ("purchase", r"^Kupiłeś "),
     ("purchase", r"^Wybrałeś sposób dostawy i płatności"),
     ("purchase", r"^Wygrałeś licytację"),
+    ("purchase", r"^Wygrałeś aukcję"),                       # 2009-2012
+    ("purchase", r"^Wybrałeś sposób zapłaty i dostawy"),     # 2010-2017
+    ("purchase", r"^Formularz opcji dostawy"),               # 2009-2010
+    ("payment", r"^Twoja wpłata została przekazana"),        # 2017-2018
+    ("payment", r"^Płacę z Allegro\. Sprzedający"),          # 2010
     ("payment", r"^Zapłaciłeś [\d ,]+ zł za"),
     ("payment", r"^Sprzedający (\S+ otrzymał|otrzymali) Twoją wpłatę"),
     ("return", r"^Odstąpiłeś od umowy|^Zgłosiłeś zwrot towaru"),
-    ("refund", r"^Zwrot [\d ,]+ zł za|zwrot Twojej wpłaty od"),
+    ("refund", r"^Zwrot [\d ,]+ zł za|zwrot Twojej wpłaty"),
+    # 2008-2012: sprzedający zgłasza niesfinalizowaną transakcję (brak wpłaty albo zwrot)
+    ("commission", r"o zwrot prowizji od serwisu"),
 ]
 
 
@@ -247,6 +272,7 @@ class Block:
     items: list[Item] = field(default_factory=list)
     delivery_name: str | None = None
     delivery_cost: float | None = None
+    goods_total: float | None = None   # „Kwota za zakupy” (stare maile bez cen pozycji)
 
 
 SELLER_LINE = re.compile(r"^(?:od|Sprzedający:?|Zwracający) (\S+)$")
@@ -452,6 +478,160 @@ def check_total(lines: list[str], b: Block, smart: list[float]) -> str | None:
 
 
 # --------------------------------------------------------------------------- #
+# Stare szablony (2008-2018): inny układ, bez numerów zamówień
+# --------------------------------------------------------------------------- #
+# „Kupiłeś (przedmiot|parę|komplet) przez Kup Teraz - nr: N - <tytuł>” (2008-2017):
+#     Nazwa / <tytuł> (numer: N) / Cena kup teraz / X zł za sztukę /
+#     Liczba kupionych sztuk / 1 / Kwota za kupione przedmioty / X zł / …
+#     Dane (kontaktowe) Sprzedającego <login> (ocena):
+#   od 2017 bez ceny jednostkowej i liczby sztuk (tylko „Kwota za kupione przedmioty”).
+# „Wygrałeś aukcję: N - <tytuł>” (2009-2012), „Wygrałeś licytację: N - <tytuł>” (2013-2017):
+#     jak wyżej, cena w „Cena końcowa”.
+# „Formularz opcji dostawy dla transakcji nr N” (2009-2010): Nazwa / <tytuł> (numer: N) /
+#     … / Sposób dostawy / <nazwa>: X zł - bez ceny przedmiotu.
+# „Wybrałeś sposób zapłaty i dostawy Twoich zakupów” (2011-2017) i „… w aukcji
+#     Sprzedającego <login>” (2010-2011): bloki Sprzedający / <login> / Transakcja (Aukcja) /
+#     <tytuł> (N)… / Kwota za zakupy / X zł / … / Sposób i koszt dostawy / <nazwa> / X zł.
+#     Przy kilku pozycjach brak ich cen - biorą się z maili Kup Teraz albo z różnicy kwot.
+# „Twoja wpłata została przekazana” (2017-2018): bloki jak wyżej, „Aukcje”, a po
+#     „Kwota za zakupy / W tym koszt dostawy” dwie kwoty: razem z dostawą i sama dostawa.
+# „Płacę z Allegro. Sprzedający otrzymał Twoją wpłatę” (2010): <tytuł> / (N) / Kwota: X zł.
+OLD_SUBJECT_RE = re.compile(
+    r"^(Kupiłeś (\w+ )?przez Kup Teraz|Wygrałeś aukcję|Wygrałeś licytację:|Formularz opcji dostawy|"
+    r"Wybrałeś sposób zapłaty i dostawy|Twoja wpłata została przekazana|Płacę z Allegro)")
+OLD_SELLER_RE = re.compile(r"Sprzedaj\S*cego (\S+) \(-?\d+\):")
+OLD_OFFER_RE = re.compile(r"\(numer:? (\d{6,})\)")
+OLD_PRICE_RE = re.compile(r"(-?\d[\d ]*[,.]\d\d) zł")
+
+
+def old_price(s: str | None) -> float | None:
+    m = OLD_PRICE_RE.search(s or "")
+    return money(m[1]) if m else None
+
+
+def after(lines: list[str], i: int, rx: str, span: int = 3) -> str | None:
+    """Pierwsza linia pasująca do `rx` w `span` liniach po linii i."""
+    return next((x for x in lines[i + 1:i + 1 + span] if re.search(rx, x)), None)
+
+
+def old_item_block(lines: list[str], subject: str) -> list[Block]:
+    """Kup Teraz, wygrana aukcja i formularz dostawy: jedna pozycja."""
+    i = next((k for k, x in enumerate(lines) if x == "Nazwa"), None)
+    if i is None:
+        return []
+    offer = title = None
+    for k in range(i + 1, min(i + 4, len(lines))):
+        if m := OLD_OFFER_RE.search(lines[k]):
+            offer = m[1]
+            title = lines[k][:m.start()].strip() or (lines[k - 1] if k - 1 > i else None)
+            break
+    m = re.search(r"nr:? ?(\d{6,})(?: - (.+))?", subject)
+    offer = offer or (m[1] if m else None)
+    if not offer:
+        return []
+    title = title or (m[2] if m and m[2] else None)
+    qty = unit = value = None
+    delivery_name = delivery_cost = None
+    for k, x in enumerate(lines[:-1]):
+        if x.startswith("Cena") and unit is None and re.search(r"(?i)kup teraz", x):
+            unit = old_price(lines[k + 1])
+        elif x.startswith("Liczba kupionych") or x.startswith("Liczba wygranych"):
+            if re.fullmatch(r"\d+", lines[k + 1]):
+                qty = int(lines[k + 1])
+        elif x.startswith("Kwota za kupione") or x == "Cena końcowa":
+            value = value if value is not None else old_price(lines[k + 1])
+        elif x.startswith("Spos") and x.endswith("dostawy") and "zapłaty" not in x:
+            # formularz: „List ekonomiczny: 6,00 zł”
+            if m2 := re.match(r"^(.+?): (-?\d[\d ]*[,.]\d\d) zł$", lines[k + 1]):
+                delivery_name, delivery_cost = m2[1], money(m2[2])
+    qty = qty or 1
+    if unit is None and value is not None:
+        unit = round(value / qty, 2)
+    if value is None and unit is not None:
+        value = round(unit * qty, 2)
+    seller = next((m3[1] for x in lines if (m3 := OLD_SELLER_RE.search(x))), None)
+    b = Block(seller, items=[Item(offer, title or "", qty, unit, value)],
+              delivery_name=delivery_name, delivery_cost=delivery_cost)
+    return [b]
+
+
+def old_seller_blocks(lines: list[str], subject: str) -> list[Block]:
+    """Wybór dostawy i płatności (2010-2017), przekazanie wpłaty (2017-2018)."""
+    blocks: list[Block] = []
+    # „… w aukcji Sprzedającego <login>”, „Sprzedający <login> otrzymał…”: jeden sprzedawca
+    m = re.search(r"Sprzedającego (\S+)$|^Sprzedający (\S+) otrzymał", subject)
+    cur = Block(m[1] or m[2]) if m else None
+    if cur:
+        blocks.append(cur)
+    items_mode = False
+    for k, x in enumerate(lines):
+        nxt = lines[k + 1] if k + 1 < len(lines) else ""
+        if x == "Sprzedający" and nxt:
+            cur = Block(nxt)
+            blocks.append(cur)
+            items_mode = False
+        elif cur is None:
+            continue
+        elif x in ("Transakcja", "Transakcje", "Aukcja", "Aukcje"):
+            items_mode = True
+        elif items_mode and (m := re.search(r"\((\d{6,})\)$", x)):
+            cur.items.append(Item(m[1], x[:m.start()].strip()))
+        elif x == "Kwota za zakupy" or (x in ("Do zapłaty", "Kwota")
+                                         and nxt.rstrip(":") == "W tym koszt dostawy"):
+            # „Do zapłaty”/„Kwota” bez „W tym koszt dostawy” to suma razem z dostawą - pomijamy
+            items_mode = False
+            if nxt.rstrip(":") == "W tym koszt dostawy":  # wpłata: razem z dostawą i sama dostawa
+                total, cost = old_price(after(lines, k + 1, "zł")), None
+                prices = [old_price(y) for y in lines[k + 2:k + 4]]
+                if len(prices) == 2 and None not in prices:
+                    total, cost = prices
+                    cur.delivery_cost = cost
+                    cur.goods_total = round(total - cost, 2)
+            else:
+                cur.goods_total = old_price(after(lines, k, "zł"))
+        elif x == "Sposób i koszt dostawy":
+            items_mode = False
+            cur.delivery_name = nxt or None
+            cur.delivery_cost = old_price(after(lines, k + 1, "zł", 1))
+        elif x in ("Karta płatności", "Metoda płatności", "Metoda Płatności", "Twoje dane:"):
+            items_mode = False
+    for b in blocks:
+        if len(b.items) == 1 and b.goods_total is not None:
+            it = b.items[0]
+            it.value = it.unit_price = b.goods_total
+    return [b for b in blocks if b.items]
+
+
+def old_payment_block(lines: list[str]) -> list[Block]:
+    """„Płacę z Allegro. Sprzedający otrzymał Twoją wpłatę” (2010)."""
+    seller = next((m[1] for x in lines if (m := re.search(r"Sprzedającego (\S+?) w Płacę", x))), None)
+    items = []
+    for k, x in enumerate(lines):
+        if m := re.fullmatch(r"\((\d{6,})\)", x):
+            items.append(Item(m[1], lines[k - 1] if k else ""))
+    return [Block(seller, items=items)] if items else []
+
+
+def is_old(mail: "Mail") -> bool:
+    """Stary układ maila. „Sprzedający X otrzymał Twoją wpłatę” ma ten sam temat od 2010
+    do 2021, ale do 2018 pozycje są pod „Aukcja/Transakcja”, a kwoty pod „Do zapłaty”."""
+    if OLD_SUBJECT_RE.match(mail.subject):
+        return True
+    return mail.subject.startswith("Sprzedający") and "Kupione oferty" not in mail.lines \
+        and any(x in ("Do zapłaty", "Kwota") and y.rstrip(":") == "W tym koszt dostawy"
+                for x, y in zip(mail.lines, mail.lines[1:]))
+
+
+def old_blocks(mail: "Mail") -> list[Block]:
+    s = mail.subject
+    if s.startswith(("Wybrałeś sposób zapłaty", "Twoja wpłata została przekazana", "Sprzedający")):
+        return old_seller_blocks(mail.lines, s)
+    if s.startswith("Płacę z Allegro"):
+        return old_payment_block(mail.lines)
+    return old_item_block(mail.lines, s)
+
+
+# --------------------------------------------------------------------------- #
 # Obserwacje z maili i łączenie w zamówienia
 # --------------------------------------------------------------------------- #
 @dataclass
@@ -480,6 +660,7 @@ class Order:
     returns: dict[str, dict] = field(default_factory=dict)
     mails: list[str] = field(default_factory=list)
     aliases: set[str] = field(default_factory=set)  # numery zamówień połączonych w to jedno
+    goods_total: float | None = None    # „Kwota za zakupy” ze starych maili
 
     def key(self) -> str:
         if self.order_id:
@@ -523,17 +704,21 @@ class Builder:
     # -- zakupy i płatności ------------------------------------------------- #
     def add_purchase(self, mail: Mail) -> None:
         seller = subject_seller(mail.subject)
-        blocks = split_blocks(mail.lines, seller)
+        old = is_old(mail)
+        blocks = old_blocks(mail) if old else split_blocks(mail.lines, seller)
         if not blocks:
             self.problems.append(f"{mail.label}: nie znaleziono pozycji")
             return
-        when = body_date(mail.lines) or mail.date
+        # w starych mailach data zakupu to data maila (w treści bywają inne daty,
+        # np. w wiadomości od sprzedającego)
+        when = mail.date if old else (body_date(mail.lines) or mail.date)
         rank = 0 if mail.kind == "purchase" else 1
-        consolidating = rank == 1 or mail.subject.startswith("Wybrałeś sposób dostawy")
+        consolidating = rank == 1 or mail.subject.startswith(
+            ("Wybrałeś sposób dostawy", "Wybrałeś sposób zapłaty", "Formularz opcji dostawy"))
         paid = mail.kind == "payment" or bool(PAID_HINTS.search(mail.subject)) \
             or any(PAID_HINTS.search(x) for x in mail.lines[:12])
         smart = [x for d, x in self.smart if abs((d - mail.date).total_seconds()) < 900]
-        for i, x in enumerate(mail.lines[:-1]):  # „Kwota za zakupy” = suma wszystkich pozycji
+        for i, x in enumerate(mail.lines[:-1] if not old else []):  # „Kwota za zakupy” = suma
             if x == "Kwota za zakupy" and (m := PRICE_RE.match(mail.lines[i + 1])):
                 total = sum(it.value or 0 for b in blocks for it in b.items)
                 if abs(total - money(m[1])) > 0.005:
@@ -543,7 +728,7 @@ class Builder:
         if len(blocks) == 1 and (msg := check_total(mail.lines, blocks[0], smart)):
             self.problems.append(f"{mail.label}: {msg}")
         for b in blocks:
-            if any(it.unit_price is None for it in b.items):
+            if not old and any(it.unit_price is None for it in b.items):
                 self.problems.append(f"{mail.label}: brak ceny pozycji "
                                      f"{[it.offer_id for it in b.items if it.unit_price is None]}")
             offers = {it.offer_id for it in b.items}
@@ -556,7 +741,9 @@ class Builder:
                 matches += [o for o in self.candidates(b.seller, offers, when, None,
                                                        before=timedelta(days=2),
                                                        after=timedelta(days=30))
-                            if not o.paid and o not in matches]
+                            if (not o.paid or (old and o.order_id is None)) and o not in matches]
+                # (stare maile: wygrane licytacje bywają oznaczone jako opłacone,
+                #  a nie mają numeru zamówienia, z którym mogłyby się kłócić)
             if not matches:
                 matches = self.candidates(b.seller, offers, when, b.order_id,
                                           before=timedelta(days=2), after=timedelta(days=60))
@@ -602,10 +789,14 @@ class Builder:
             o.date, o.date_rank = when, rank
         for it in b.items:
             cur = o.items.get(it.offer_id)
-            if cur is None or (rank == 0 and cur.unit_price is None):
+            if cur is None or (rank == 0 and cur.unit_price is None and it.unit_price is not None):
                 o.items[it.offer_id] = it
+            elif not cur.title and it.title:
+                cur.title = it.title
         if b.delivery_name and not o.delivery_name:
             o.delivery_name = b.delivery_name
+        if b.goods_total is not None:
+            o.goods_total = b.goods_total
         if b.delivery_cost is not None and (o.delivery_cost is None or rank == 1):
             # płatność podaje koszt dostawy faktycznie zapłacony (także po licytacji)
             o.delivery_cost = b.delivery_cost
@@ -613,6 +804,25 @@ class Builder:
         o.mails.append(mail.label)
 
     # -- anulowania i zwroty ------------------------------------------------ #
+    def add_commission(self, mail: Mail) -> None:
+        """„Sprzedający wystąpił o zwrot prowizji od serwisu (oferta nr N)”: kupujący nie
+        zapłacił (zakup się nie odbył) albo odesłał przedmiot (zwrot)."""
+        m = re.search(r"nr (\d{6,})", mail.subject)
+        seller = next((m2[1] for x in mail.lines if (m2 := re.match(r"^Sprzedaj\S*cy: (\S+)$", x))), None)
+        o = self.find_for(mail, None, seller, {m[1]} if m else set())
+        if o is None or m[1] not in o.items:
+            self.unmatched.append(f"{mail.label}: brak zamówienia dla zwrotu prowizji")
+            return
+        reason = next((x for x in mail.lines if re.search(r"(?i)nie uiścił|odesłan|odes\S*an", x)), "")
+        if re.search(r"(?i)nie uiścił", reason):
+            o.cancelled = True
+        else:
+            it = o.items[m[1]]
+            o.returns.setdefault(m[1], {}).update(
+                returned_quantity=it.quantity, return_reason=reason or None,
+                return_status="zwrot (zgłoszony przez sprzedającego)", return_date=iso_utc(mail.date))
+        o.mails.append(mail.label)
+
     def find_for(self, mail: Mail, oid: str | None, seller: str | None,
                  offers: set[str]) -> Order | None:
         o = self.by_id(oid)
@@ -676,10 +886,19 @@ class Builder:
 
 
 # --------------------------------------------------------------------------- #
-def read_mails(path: Path) -> tuple[list[Mail], Counter]:
+# tytuły ofert z tematów innych maili (licytacje, oferty) - dla starych maili
+# o wyborze dostawy, które podają sam numer oferty
+SUBJECT_TITLE_RE = re.compile(
+    r"(?:Potwierdzenie złożenia oferty (\d{6,}), |(?:nr|aukcj\w+):? ?(\d{6,}) (?:\(\w+\) )?- )(.+)$")
+
+
+def read_mails(path: Path) -> tuple[list[Mail], Counter, dict[str, str]]:
     mails, skipped, seen = [], Counter(), set()
+    titles: dict[str, str] = {}
     for msg in mailbox.mbox(str(path), create=False):
         subject = subject_of(msg)
+        if m := SUBJECT_TITLE_RE.search(subject):
+            titles.setdefault(m[1] or m[2], m[3].strip())
         kind = kind_of(subject)
         if kind in (None, "bounce") or (kind == "smart" and "Potwierdzenie zakupu" not in subject):
             skipped[kind or "inne"] += 1
@@ -695,7 +914,7 @@ def read_mails(path: Path) -> tuple[list[Mail], Counter]:
         seen.add((subject, date))
         mails.append(Mail(kind, subject, date, mail_lines(msg)))
     mails.sort(key=lambda m: m.date)
-    return mails, skipped
+    return mails, skipped, titles
 
 
 def smart_payments(mails: list[Mail]) -> list[tuple[datetime, float]]:
@@ -708,7 +927,28 @@ def smart_payments(mails: list[Mail]) -> list[tuple[datetime, float]]:
     return out
 
 
-def build(mails: list[Mail]) -> Builder:
+def fill_old_gaps(b: Builder, titles: dict[str, str]) -> None:
+    """Stare maile: brakujące tytuły z tematów innych maili, brakujące ceny z „Kwoty za
+    zakupy” (gdy brakuje jednej ceny - różnica; kilku - po równo, z ostrzeżeniem)."""
+    for o in b.orders:
+        for it in o.items.values():
+            if not it.title:
+                it.title = titles.get(it.offer_id, "")
+        missing = [it for it in o.items.values() if it.unit_price is None]
+        if not missing or o.goods_total is None:
+            continue
+        rest = round(o.goods_total - sum(it.value or 0 for it in o.items.values()), 2)
+        if rest <= 0:
+            continue
+        for it in missing:
+            it.value = round(rest / len(missing), 2)
+            it.unit_price = round(it.value / it.quantity, 2)
+        if len(missing) > 1:
+            b.problems.append(f"{o.date.astimezone(common.PL_TZ):%Y-%m-%d} {o.seller}: ceny "
+                              f"{len(missing)} pozycji oszacowane po równo z „Kwoty za zakupy”")
+
+
+def build(mails: list[Mail], titles: dict[str, str] | None = None) -> Builder:
     b = Builder(smart_payments([m for m in mails if m.kind == "smart"]))
     for m in mails:  # najpierw wszystkie zakupy i płatności, potem anulowania i zwroty
         if m.kind in ("purchase", "payment"):
@@ -718,6 +958,13 @@ def build(mails: list[Mail]) -> Builder:
             b.add_cancel(m)
         elif m.kind in ("return", "refund"):
             b.add_return(m)
+        elif m.kind == "commission":
+            b.add_commission(m)
+    fill_old_gaps(b, titles or {})
+    for o in b.orders:  # pozycje, których ceny nie dało się ustalić
+        if bad := [it.offer_id for it in o.items.values() if it.unit_price is None]:
+            b.problems.append(f"{o.date.astimezone(common.PL_TZ):%Y-%m-%d} {o.seller}: "
+                              f"brak ceny pozycji {bad}")
     return b
 
 
@@ -833,13 +1080,13 @@ def main() -> None:
 
     if not args.mbox.exists():
         sys.exit(f"Brak pliku {args.mbox} - najpierw uruchom anonimizuj_gmail.py.")
-    mails, skipped = read_mails(args.mbox)
+    mails, skipped, titles = read_mails(args.mbox)
     skipped["smart"] += sum(m.kind == "smart" for m in mails)
     print(f"Maili o zakupach, płatnościach, anulowaniach i zwrotach: "
           f"{sum(m.kind != 'smart' for m in mails)} "
           f"({', '.join(f'{k} {v}' for k, v in Counter(m.kind for m in mails if m.kind != 'smart').items())}); "
           f"pominięte: {', '.join(f'{k} {v}' for k, v in skipped.most_common())}")
-    b = build(mails)
+    b = build(mails, titles)
     rows = to_rows(b.orders)
     kept = write_outputs(rows, args.out)
     years = Counter(r["date"][:4] for r in rows)

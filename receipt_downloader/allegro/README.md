@@ -107,6 +107,15 @@ wszystkie pliki wynikowe są takie same jak wcześniej.
 `uv run download_purchases.py --rebuild` odtwarza pliki wynikowe z `dane/allegro_raw/` bez
 logowania, np. po zmianie kolumn.
 
+### Książki
+
+`uv run ksiazki.py` wybiera książki z pozycji, które zostały u Ciebie (API i zakupy z maili),
+i zapisuje `dane/allegro_purchases/ksiazki.csv` (format `zakupy.csv` plus kolumna
+`sprzedawca`) oraz wykres `dane/allegro_purchases/ksiazki_miesiecznie.png`. Rozpoznanie
+jest automatyczne (tytuł, rok wydania, księgarnia lub antykwariat jako sprzedawca,
+wykluczenie nazw zwykłych produktów). `--lista` wypisuje decyzję i jej powód dla każdej
+pozycji, a pomyłki poprawia się numerami ofert w `KSIAZKI_TAK` / `KSIAZKI_NIE`.
+
 ## Jak działa pobieranie
 
 Wewnętrzne API strony „Kupione” nie jest publiczne. Dlatego skrypt nie woła go
@@ -180,6 +189,12 @@ odtworzyć z maili, które Allegro wysyłało na Gmaila.
 
 5. Po sprawdzeniu wyniku usuń surowy eksport (`gmail_surowe/` i archiwum z Takeout).
 
+   Zamiast pliku `.mbox` można podać od razu archiwa z Takeout
+   (`uv run anonimizuj_gmail.py gmail_surowe/takeout-*.zip`): skrypt wypakuje je do `gmail_surowe/`.
+   `uv run rozpoznanie_gmail.py` pokazuje potem szablony tematów w latach, oznacza te, które
+   wyglądają na zakupy, a parser ich nie zna („??”), i miejsca, gdzie po anonimizacji zostały
+   kody pocztowe.
+
 6. Odtwórz zakupy z maili:
 
    ```bash
@@ -188,10 +203,14 @@ odtworzyć z maili, które Allegro wysyłało na Gmaila.
    ```
 
    Parser czyta potwierdzenia zakupu, wygranych licytacji i płatności (szablony z lat
-   2018–2024 są wypisane w `--help`) i łączy je w zamówienia po numerze zamówienia,
+   2008–2024 są wypisane w `--help`) i łączy je w zamówienia po numerze zamówienia,
    a w najstarszych mailach bez numeru po sprzedawcy, numerze oferty i dacie. Anulowania
    oznacza statusem `ORDER_CANCELLED`, a zwroty wypełniają kolumny zwrotów jak w API.
    Maile o Allegro Smart! są pomijane: abonament nie jest liczony jako zakup.
+   W starych mailach (2008–2017) nie ma numerów zamówień ani, przy kilku pozycjach,
+   ich cen: parser bierze ceny z maili „Kup Teraz”, a brakujące wylicza z „Kwoty za
+   zakupy” (przy kilku brakujących - po równo, z ostrzeżeniem). Brakujące tytuły
+   bierze z tematów innych maili o tej samej ofercie.
    Sumy pozycji i dostawy są sprawdzane z „RAZEM” i „Kwota za zakupy” z maili, a maile
    wyglądające na zakupy, których nie udało się sparsować, są wypisywane.
 
