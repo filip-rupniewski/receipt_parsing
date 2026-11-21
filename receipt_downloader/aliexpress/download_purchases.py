@@ -1161,6 +1161,7 @@ def rebuild_outputs() -> list[dict]:
         w.writerows(kept)
     simple = common.write_simple_csv(kept, OUTPUT_DIR / "zakupy.csv", NBP_CACHE, "aliexpress")
     common.write_monthly_chart(simple, OUTPUT_DIR / "wydatki_miesiecznie.png", "AliExpress")
+    common.write_yearly_chart(simple, OUTPUT_DIR / "wydatki_roczne.png", "AliExpress")
     recent = last_years(simple, CHART_RECENT_YEARS)
     common.write_monthly_chart(
         recent, OUTPUT_DIR / f"wydatki_miesiecznie_{CHART_RECENT_YEARS}_lat.png", "AliExpress",

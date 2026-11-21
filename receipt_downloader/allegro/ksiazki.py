@@ -2,8 +2,14 @@
 """Książki kupione na Allegro: wybiera je z pozycji, które zostały u Ciebie (dane z API
 i, jeśli są, starsze zakupy odtworzone z maili przez parsuj_gmail.py), i zapisuje:
 
-  dane/allegro_purchases/ksiazki.csv              format zakupy.csv (+ sprzedawca),
-  dane/allegro_purchases/ksiazki_miesiecznie.png  wykres wydatków w kolejnych miesiącach.
+  dane/allegro_purchases/ksiazki.csv              format zakupy.csv (+ sprzedawca, etykieta),
+  dane/allegro_purchases/ksiazki_miesiecznie.png  wykres wydatków w kolejnych miesiącach
+                                                  (bez książek z etykietami),
+  dane/allegro_purchases/ksiazki_<etykieta>*.      osobny spis i wykres dla każdej etykiety,
+  dane/allegro_purchases/etykieta_<etykieta>_inne.csv  inne zakupy z etykietą (nie książki),
+  dane/allegro_purchases/etykiety.csv             pozycje z etykietami (pomija je
+                                                  download_purchases.rebuild_outputs).
+Etykiety nadają reguły z prywatnego pliku dane/etykiety_ksiazek.json (patrz niżej).
 
 Książka to pozycja, której tytuł wygląda na książkę (słowa takie jak „tom”, „wydanie”,
 „powieść”, rok wydania, zapis „Autor - Tytuł”) albo kupiona od księgarni lub
@@ -19,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import re
 import sys
 from pathlib import Path
@@ -52,11 +59,11 @@ AUTHOR_TITLE = re.compile(
     r"\s[-–]\s[A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]+ [A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]+$")
 # przedmioty, które bywają u tych samych sprzedawców, ale nie są książkami
 NOT_BOOK = re.compile(
-    r"(?i)medal|medalik|figur|relikwi|różaniec|szkaplerz|krzyż|krzyżyk|obrazek|obraz\b|ikona|"
-    r"rzeźb|biskwit|świec|kropielnic|różyczk|gra\b|gry\b|planszow|karty do gry|puzzl|"
+    r"(?i)medal|medalik|figur|relikwi|różaniec|szkaplerz|krzyż(?:yk|ak)?\b|obrazek|obraz\b|ikona|"
+    r"rzeźb|biskwit|świec[aey]?\b|świeczk|kropielnic|różyczk|gra\b|gry\b|planszow|karty do gry|puzzl|"
     r"łamigłówk|kostka|klocki|zabawk|\bcd\b|\bdvd\b|płyta|winyl|kaset|pióro|długopis|"
     r"zakładk|etui|okładka na|pokrowiec|lampk|torba|plecak|kubek|koszulk|naklejk|pocztówk|"
-    r"kalendarz|zeszyt|notes\b|segregator|teczka|różań|łącznik|woda toaletow|perfum|piłka|"
+    r"kalendarz|zeszyt|notes\b|segregator|teczka|łącznik|woda toaletow|perfum|piłka|"
     r"dr eureka|wspomożycielk|cristo regni")
 # zwykłe produkty: jeśli tytuł zawiera taką nazwę, to nie książka
 PRODUCT = re.compile(
@@ -97,8 +104,16 @@ TITLE_DIGITS_OK = re.compile(r"(?i)\b1[789]\d\d\b|\b20[0-2]\d\b|(?:tom|cz\.?|cz�
                              r"|\s-\s\d{4,6}$")  # na końcu: numer katalogowy księgarni
 
 
+# słowa, które przesądzają o książce mimo słów z NOT_BOOK („Modlitewnik i szkaplerz”,
+# „Natanek - Tajemnica Różańca”, autorka „Bożena Pióro”)
+BOOK_OVERRIDE = re.compile(
+    r"(?i)modlitewnik|żywot|rozważania|tajemnica różańca|krucjata różańcowa|tobie panie zaufałam")
+
+
 def signals(title: str, seller: str) -> tuple[bool | None, str]:
     """Ocena samej pozycji: True/False albo None (brak pewnych sygnałów)."""
+    if m := BOOK_OVERRIDE.search(title):
+        return True, f"tytuł: {m[0]}"
     if m := NOT_BOOK.search(title):
         return False, f"nie-książka: {m[0]}"
     if m := BOOK_TITLE.search(title):
@@ -140,6 +155,77 @@ def all_kept() -> list[dict]:
     return kept + dp.older_email_items(api)
 
 
+# --------------------------------------------------------------------------- #
+# Etykiety (np. książki kupione dla kogoś innego). Reguły są w prywatnym pliku
+# dane/etykiety_ksiazek.json, żeby nazwy etykiet nie trafiały do kodu:
+#   {"etykiety": [{"etykieta": "...", "od_roku": 2011, "do_roku": 2019,
+#                  "bez_tematow": "<regex>", "bez_autorow": "<regex>",
+#                  "takze_tytuly": "<regex>",     (książki mimo wykluczeń)
+#                  "takze_produkty": "<regex>"}]}  (inne zakupy, nie książki)
+# Pierwsza pasująca reguła wygrywa. Pozycje z etykietą mają własny spis i wykres
+# i nie trafiają do ksiazki_miesiecznie.png, zakupy.csv ani wykresu wydatków.
+# --------------------------------------------------------------------------- #
+RULES_JSON = dp.DATA_DIR / "etykiety_ksiazek.json"
+LABELS_CSV = dp.OUTPUT_DIR / "etykiety.csv"
+SLUG = str.maketrans("ąćęłńóśźż", "acelnoszz")
+
+
+def load_rules() -> list[dict]:
+    if not RULES_JSON.exists():
+        return []
+    return json.loads(RULES_JSON.read_text(encoding="utf-8")).get("etykiety", [])
+
+
+def label_of(r: dict, rules: list[dict]) -> str:
+    year = int(str(r["date"])[:4])
+    for rule in rules:
+        if not rule.get("od_roku", 0) <= year <= rule.get("do_roku", 9999):
+            continue
+        # „takze_tytuly”: tytuły z etykietą mimo wykluczonych tematów lub autorów
+        if rule.get("takze_tytuly") and re.search(rule["takze_tytuly"], r["title"]):
+            return rule["etykieta"]
+        if any(rule.get(k) and re.search(rule[k], r["title"]) for k in ("bez_tematow", "bez_autorow")):
+            continue
+        return rule["etykieta"]
+    return ""
+
+
+def product_label(r: dict, rules: list[dict]) -> str:
+    """Etykieta dla zakupu, który nie jest książką („takze_produkty”)."""
+    year = int(str(r["date"])[:4])
+    for rule in rules:
+        if (rule.get("takze_produkty") and rule.get("od_roku", 0) <= year <= rule.get("do_roku", 9999)
+                and re.search(rule["takze_produkty"], r["title"])):
+            return rule["etykieta"]
+    return ""
+
+
+def value(r: dict) -> float:
+    return float(r["unit_price"] or 0) * int(r["quantity"])
+
+
+def write_books(books: list[dict], labels: dict[int, str], path: Path) -> None:
+    """Format zakupy.csv (common.write_simple_csv) z dodatkowymi kolumnami
+    sprzedawca i etykieta."""
+    simple = common.write_simple_csv(books, path, dp.NBP_CACHE, "allegro")
+    # write_simple_csv sortuje po (data, order_id) i odwraca kolejność - ta sama kolejność
+    order = sorted(books, key=lambda r: (str(r["date"]), r["order_id"]))[::-1]
+    lines = path.read_text(encoding="utf-8").splitlines()
+    out = [lines[0] + ",sprzedawca,etykieta"]
+    for line, r in zip(lines[1:], order):
+        out.append(f"{line},{r['seller']},{labels.get(id(r), '')}")
+    assert len(out) == len(simple) + 1
+    path.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+
+def chart(books: list[dict], path: Path, title: str) -> None:
+    rows = common.write_simple_csv(books, path.with_suffix(".tmp.csv"), dp.NBP_CACHE, "allegro")
+    path.with_suffix(".tmp.csv").unlink()
+    # wydatki na książki są skupione w kilku miesiącach; przy domyślnym progu (10%
+    # najwyższego miesiąca) lista pod wykresem pomijałaby wszystkie inne lata
+    common.write_monthly_chart(rows, path, "książki", title=title, min_share=0)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -161,23 +247,42 @@ def main() -> None:
                   f"{why[:22]:22} {r['title'][:80]}")
         if ok:
             books.append(r)
-    simple = common.write_simple_csv(books, OUT_CSV, dp.NBP_CACHE, "allegro")
-    # do pliku dopisujemy sprzedawcę (write_simple_csv zapisuje stały zestaw kolumn)
-    by_key = {}
-    for r in books:
-        by_key.setdefault((common.normalize_name(r["title"]), str(r["date"])[:10]), r["seller"])
-    with open(OUT_CSV, encoding="utf-8") as f:
-        lines = f.read().splitlines()
-    out = [lines[0] + ",sprzedawca"]
-    for line, row in zip(lines[1:], simple):
-        seller = next((s for (t, d), s in by_key.items() if t == row["produkt"]), "")
-        out.append(f"{line},{seller}")
-    OUT_CSV.write_text("\n".join(out) + "\n", encoding="utf-8")
-    common.write_monthly_chart(simple, OUT_CHART, "książki",
-                               title="Wydatki na książki z Allegro w kolejnych miesiącach")
-    total = sum(float(r["cena"] or 0) for r in simple)
-    print(f"Książek: {len(simple)} pozycji, {total:.2f} zł -> {OUT_CSV.name}, {OUT_CHART.name}")
-
+    rules = load_rules()
+    labels = {id(r): label_of(r, rules) for r in books}
+    own = [r for r in books if not labels[id(r)]]
+    # wszystkie książki z kolumną etykieta; wykres - tylko te bez etykiety
+    write_books(books, labels, OUT_CSV)
+    chart(own, OUT_CHART, "Wydatki na książki z Allegro w kolejnych miesiącach")
+    total = sum(value(r) for r in own)
+    print(f"Książek: {len(books)} pozycji -> {OUT_CSV.name}; bez etykiety {len(own)} "
+          f"pozycji, {total:.2f} zł -> {OUT_CHART.name}")
+    # zakupy, które nie są książkami, ale mają etykietę („takze_produkty”)
+    book_ids = {id(r) for r in books}
+    others = [r for r in rows if id(r) not in book_ids and product_label(r, rules)]
+    for r in others:
+        labels[id(r)] = product_label(r, rules)
+    # osobny spis i wykres dla każdej etykiety
+    for name in dict.fromkeys(x for x in labels.values() if x):
+        part = [r for r in books if labels[id(r)] == name]
+        slug = re.sub(r"\W+", "_", name.lower().translate(SLUG))
+        write_books(part, labels, dp.OUTPUT_DIR / f"ksiazki_{slug}.csv")
+        chart(part, dp.OUTPUT_DIR / f"ksiazki_{slug}_miesiecznie.png",
+              f"Książki z etykietą „{name}” w kolejnych miesiącach")
+        print(f"  etykieta „{name}”: {len(part)} pozycji, "
+              f"{sum(value(r) for r in part):.2f} zł -> ksiazki_{slug}.csv")
+        rest = [r for r in others if labels[id(r)] == name]
+        if rest:
+            write_books(rest, labels, dp.OUTPUT_DIR / f"etykieta_{slug}_inne.csv")
+            print(f"  etykieta „{name}”, inne zakupy: {len(rest)} pozycji, "
+                  f"{sum(value(r) for r in rest):.2f} zł -> etykieta_{slug}_inne.csv")
+    # lista pozycji z etykietami: download_purchases.rebuild_outputs() pomija je
+    # w zakupy.csv i na wykresie wydatków
+    with open(LABELS_CSV, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["order_id", "offer_id", "etykieta", "title"])
+        for r in books + others:
+            if labels[id(r)]:
+                w.writerow([r["order_id"], r["offer_id"], labels[id(r)], r["title"]])
 
 if __name__ == "__main__":
     main()

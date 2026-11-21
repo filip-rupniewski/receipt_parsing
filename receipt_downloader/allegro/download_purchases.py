@@ -572,6 +572,19 @@ NBP_CACHE = RAW_DIR / "nbp_rates.json"
 GMAIL_KEPT = DATA_DIR / "gmail" / "items_kept.csv"
 
 
+# Pozycje z etykietami (np. kupione dla kogoś innego) - tworzy je ksiazki.py.
+# Plik jest opcjonalny: pozycje z niego nie trafiają do zakupy.csv ani na wykres
+# (items.csv i items_kept.csv zostają pełne).
+LABELS_CSV = OUTPUT_DIR / "etykiety.csv"
+
+
+def labelled_items() -> set[tuple[str, str]]:
+    if not LABELS_CSV.exists():
+        return set()
+    with open(LABELS_CSV, newline="", encoding="utf-8") as f:
+        return {(r["order_id"], r["offer_id"]) for r in csv.DictReader(f)}
+
+
 def older_email_items(api_rows: list[dict]) -> list[dict]:
     """Pozycje z maili sprzed pierwszego zamówienia z API. Dane z API mają
     pierwszeństwo: okres, w którym są oba źródła, bierzemy tylko z API, a zamówienia
@@ -617,12 +630,19 @@ def rebuild_outputs() -> list[dict]:
     # zakupy.csv i wykres: pozycje z API + starsze zakupy z maili (jeśli są);
     # items.csv i items_kept.csv zostają tylko z API
     older = older_email_items(rows)
-    simple = common.write_simple_csv(kept + older, OUTPUT_DIR / "zakupy.csv", NBP_CACHE,
-                                     "allegro")
+    skip = labelled_items()
+    own = [r for r in kept + older if (r["order_id"], str(r["offer_id"])) not in skip]
+    simple = common.write_simple_csv(own, OUTPUT_DIR / "zakupy.csv", NBP_CACHE, "allegro")
     common.write_monthly_chart(simple, OUTPUT_DIR / "wydatki_miesiecznie.png", "Allegro")
+    common.write_yearly_chart(
+        simple, OUTPUT_DIR / "wydatki_roczne.png", "Allegro",
+        title="Wydatki na Allegro w kolejnych latach (bez zakupów z etykietami)" if skip else None)
     n_ret = sum(1 for r in rows if r.get("returned_quantity") or r.get("refunded_quantity"))
     print(f"Zamówień: {len(orders)}, pozycji: {len(rows)} (zwróconych: {n_ret}), "
           f"zatrzymanych pozycji: {len(kept)} -> {OUTPUT_DIR}/")
+    if skip:
+        print(f"Pominięto {len(kept) + len(older) - len(own)} pozycji z etykietami "
+              f"({LABELS_CSV.name}) w zakupy.csv i na wykresie")
     if older:
         print(f"Z maili (sprzed pierwszego zamówienia z API): zatrzymanych pozycji "
               f"{len(older)}, od {min(r['date'] for r in older)[:10]} "

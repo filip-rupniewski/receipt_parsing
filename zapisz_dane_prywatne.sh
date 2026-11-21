@@ -22,8 +22,10 @@ DANE=(
   "receipt_downloader/allegro/dane"
   "receipt_downloader/amazon/dane"
   "receipt_downloader/aliexpress/dane"
-  "receipt_downloader/analiza_zakupow.md"
-  "receipt_downloader/analiza_ksiazek.md"
+  "receipt_downloader/ricardo/dane"
+  "receipt_downloader/galaxus/dane"
+  receipt_downloader/analiza_*.md   # wszystkie analizy (bez cudzysłowu: wzorzec)
+  receipt_downloader/wydatki_*.png   # wykresy wszystkich sklepów razem
 )
 # nigdy: hasła, sesje przeglądarek, pliki tymczasowe
 POMIN=(
@@ -32,6 +34,7 @@ POMIN=(
   ':(exclude,glob)**/__pycache__/**'
   ':(exclude,glob)**/*.pyc'
   ':(exclude,glob)**/*.part'
+  ':(exclude,glob)**/takeout-*.zip'   # surowy eksport z Google Takeout
 )
 
 ISTNIEJACE=()

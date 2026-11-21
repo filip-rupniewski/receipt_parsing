@@ -131,10 +131,16 @@ class LazyCredentials:
 # Sklepy chronią się przed botami, więc Chromium startuje jako zwykły proces
 # z trwałym profilem (ciasteczka sesji), a skrypt podłącza się do niego przez CDP
 # tylko wtedy, gdy musi. Każdy skrypt ma własny port CDP.
-def start_browser(profile_dir: Path, port: int, start_url: str) -> subprocess.Popen:
+def start_browser(profile_dir: Path, port: int, start_url: str,
+                  executable: str | None = None) -> subprocess.Popen:
+    """Chromium z Playwright albo inna przeglądarka oparta na Chromium (`executable`,
+    np. Brave), zawsze z osobnym profilem `profile_dir`."""
     from playwright.sync_api import sync_playwright
-    with sync_playwright() as p:
-        exe = p.chromium.executable_path
+    if executable:
+        exe = executable
+    else:
+        with sync_playwright() as p:
+            exe = p.chromium.executable_path
     if not Path(exe).exists():
         sys.exit(f"Brak Chromium dla tej wersji Playwright ({exe}).\n"
                  "Zainstaluj: uv run playwright install chromium")
@@ -146,7 +152,9 @@ def start_browser(profile_dir: Path, port: int, start_url: str) -> subprocess.Po
             f"--user-data-dir={profile_dir}",
             f"--remote-debugging-port={port}",
             "--remote-debugging-address=127.0.0.1",
-            "--no-sandbox",  # Ubuntu blokuje sandbox Chromium z Playwright
+            # Ubuntu (AppArmor) blokuje sandbox Chromium z Playwright; zainstalowana
+            # przeglądarka (np. Brave) ma własny profil AppArmor i działa z sandboxem
+            *([] if executable else ["--no-sandbox"]),
             "--no-first-run",
             "--no-default-browser-check",
             "--lang=pl-PL",
@@ -218,12 +226,16 @@ def pln_rate(currency: str, day: datetime, cache: dict) -> float | None:
         end = (day - timedelta(days=1)).date()
         url = (f"https://api.nbp.pl/api/exchangerates/rates/a/{currency.lower()}/"
                f"{start}/{end}/?format=json")
-        try:
-            with urllib.request.urlopen(url, timeout=10) as r:
-                cache[key] = json.load(r)["rates"][-1]["mid"]
-        except Exception as e:
-            print(f"  brak kursu {currency} z {day.date()} ({e}) - pomijam kwotę")
-            return None
+        for attempt in range(4):  # API NBP chwilami odpowiada błędem 500
+            try:
+                with urllib.request.urlopen(url, timeout=10) as r:
+                    cache[key] = json.load(r)["rates"][-1]["mid"]
+                break
+            except Exception as e:
+                if attempt == 3:
+                    print(f"  brak kursu {currency} z {day.date()} ({e}) - pomijam kwotę")
+                    return None
+                time.sleep(1 + 2 * attempt)
     return cache[key]
 
 
@@ -285,13 +297,15 @@ LIST_MIN_PRICE = 100  # w legendzie także wszystkie pozycje droższe niż tyle 
 
 
 def write_monthly_chart(rows: list[dict], out_path: Path, shop_name: str,
-                        title: str | None = None) -> None:
+                        title: str | None = None, min_share: float = TOP_MIN_SHARE,
+                        list_min_price: float = LIST_MIN_PRICE) -> None:
     """Wykres kolumnowy wydatków w kolejnych miesiącach z wierszy zakupy.csv
     (z uwzględnieniem zwrotów, bez anulowanych zamówień i dostawy). W kolumnach
     >= 10% najwyższej trzy najdroższe pozycje (cena = liczba × cena jedn.) są
     wyróżnione odcieniami niebieskiego, a ich nazwy i ceny są w legendzie pod
     wykresem. `shop_name` trafia do tytułu: „Wydatki na <shop_name> w kolejnych
-    miesiącach”, chyba że podano własny `title`."""
+    miesiącach”, chyba że podano własny `title`. `min_share` i `list_min_price` zmieniają
+    progi (np. min_share=0: wyróżnienia i lista dla każdego miesiąca z zakupami)."""
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -318,7 +332,7 @@ def write_monthly_chart(rows: list[dict], out_path: Path, shop_name: str,
     # (miesiąc -> lista [(cena, nazwa)] wyróżnionych, od najdroższej)
     top: dict[int, list[tuple[float, str]]] = {}
     for i, k in enumerate(months):
-        if values[i] and values[i] >= TOP_MIN_SHARE * peak:
+        if values[i] and values[i] >= min_share * peak:
             top[i] = sorted(by_month[k], key=lambda t: -t[0])[:TOP_N]
 
     surface, ink, ink2, grid = "#fcfcfb", "#0b0b0b", "#52514e", "#e4e3df"
@@ -337,7 +351,7 @@ def write_monthly_chart(rows: list[dict], out_path: Path, shop_name: str,
         n_top = len(top.get(i, []))
         entries = [(p, name, rank_colors[r] if r < n_top else rest_color)
                    for r, (p, name) in enumerate(ranked)
-                   if r < n_top or p > LIST_MIN_PRICE]
+                   if r < n_top or p > list_min_price]
         if entries:
             listed[i] = entries
 
@@ -414,9 +428,11 @@ def write_monthly_chart(rows: list[dict], out_path: Path, shop_name: str,
         fig.patches.append(Rectangle((kx, Y(KEY_ROW + 0.135)), 0.011, 0.12 / H,
                                      facecolor=color, transform=fig.transFigure, figure=fig))
         fig.text(kx + 0.017, Y(KEY_ROW), text, color=ink2, fontsize=8.5, va="top")
-    fig.text(0.012, Y(KEY_ROW + 0.24), f"kolorem: {TOP_N} najdroższe pozycje w miesiącach "
-             f"≥ {TOP_MIN_SHARE:.0%} najwyższego · lista niżej: te pozycje oraz "
-             f"wszystkie pozostałe droższe niż {LIST_MIN_PRICE} zł",
+    where = (f"w miesiącach ≥ {min_share:.0%} najwyższego" if min_share > 0
+             else "w każdym miesiącu")
+    fig.text(0.012, Y(KEY_ROW + 0.24), f"kolorem: {TOP_N} najdroższe pozycje {where}"
+             f" · lista niżej: te pozycje oraz "
+             f"wszystkie pozostałe droższe niż {list_min_price:.0f} zł",
              color=ink2, fontsize=8.5, va="top")
 
     # nazwy i ceny wyróżnionych pozycji
@@ -437,6 +453,99 @@ def write_monthly_chart(rows: list[dict], out_path: Path, shop_name: str,
                 yy += LINE
 
     # bez metadanych, żeby ten sam wykres dawał ten sam plik (czysta historia w git)
+    fig.savefig(out_path, facecolor=surface, metadata={"Software": None})
+    plt.close(fig)
+
+
+SHOP_NAMES = {"allegro": "Allegro", "aliexpress": "AliExpress", "amazon": "Amazon",
+              "ricardo": "ricardo.ch", "galaxus": "Galaxus"}
+
+
+def write_yearly_chart(rows: list[dict], out_path: Path, shop_name: str,
+                       title: str | None = None) -> None:
+    """Wykres kolumnowy wydatków w kolejnych latach z wierszy zakupy.csv (te same
+    kwoty co w write_monthly_chart). Każda kolumna ma podpis z kwotą; ostatni rok
+    jest zaznaczony jaśniej, jeśli dane kończą się przed grudniem. Gdy wiersze są
+    z kilku sklepów (kolumna „sklep”), kolumny są podzielone na sklepy z legendą."""
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        print("  (brak matplotlib - pomijam wykres; uv sync)")
+        return
+    by_year: dict[int, float] = {}
+    by_shop: dict[str, dict[int, float]] = {}
+    last = ""
+    for r in rows:
+        if r["data"] and r["cena"]:
+            y = int(r["data"][:4])
+            by_year[y] = by_year.get(y, 0.0) + float(r["cena"])
+            shop = by_shop.setdefault(r.get("sklep", ""), {})
+            shop[y] = shop.get(y, 0.0) + float(r["cena"])
+            last = max(last, r["data"][:10])
+    if not by_year:
+        return
+    years = list(range(min(by_year), max(by_year) + 1))  # także lata bez zakupów
+    values = [by_year.get(y, 0.0) for y in years]
+    # sklepy od największej sumy (przy osi) do najmniejszej
+    shops = sorted(by_shop, key=lambda s: -sum(by_shop[s].values()))
+    partial = last[5:7] != "12"  # ostatni rok niepełny
+
+    surface, ink, ink2, grid = "#fcfcfb", "#0b0b0b", "#52514e", "#e4e3df"
+    bar, bar_partial = "#2a78d6", "#86b6ef"
+    def zl(v: float) -> str:
+        return f"{v:,.0f} zł".replace(",", " ")
+
+    plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10})
+    W, H = max(7.0, 0.62 * len(years) + 2), 5.2
+    fig = plt.figure(figsize=(W, H), dpi=150)
+    fig.patch.set_facecolor(surface)
+    ax = fig.add_axes((0.6 / W, 0.6 / H, 1 - 0.9 / W, 1 - 1.75 / H))
+    ax.set_facecolor(surface)
+    if len(shops) > 1:
+        shop_colors = ["#184f95", "#e8a33d", "#2fa37a", "#d0587e", "#9b59b6", "#7f7f7f"]
+        bottom = [0.0] * len(years)
+        for n, s in enumerate(shops):
+            part = [by_shop[s].get(y, 0.0) for y in years]
+            ax.bar(range(len(years)), part, width=0.66, bottom=bottom, zorder=2,
+                   color=shop_colors[n % len(shop_colors)], edgecolor=surface,
+                   linewidth=1.0,
+                   label=f"{SHOP_NAMES.get(s, s)} · {zl(sum(part))}")
+            bottom = [b + p for b, p in zip(bottom, part)]
+        ax.legend(loc="upper left", frameon=False, fontsize=8.5, labelcolor=ink2)
+    else:
+        colors = [bar] * len(years)
+        if partial:
+            colors[-1] = bar_partial
+        ax.bar(range(len(years)), values, width=0.66, color=colors, zorder=2)
+    for i, v in enumerate(values):
+        if v > 0:
+            ax.annotate(zl(v), (i, v), xytext=(0, 3), textcoords="offset points",
+                        ha="center", va="bottom", color=ink, fontsize=8)
+
+    total = sum(values)
+    full = values[:-1] if partial and len(values) > 1 else values
+    note = (f" · {years[-1]}: do {last[8:10]}.{last[5:7]}"
+            + (" (jaśniej)" if len(shops) == 1 else "") if partial else "")
+    fig.text(0.6 / W, 1 - 0.2 / H, title or f"Wydatki na {shop_name} w kolejnych latach",
+             color=ink, fontsize=13, ha="left", va="top")
+    fig.text(0.6 / W, 1 - 0.52 / H,
+             f"razem {zl(total)} · średnio {zl(sum(full) / len(full))} / pełny rok{note}\n"
+             "z uwzględnieniem zwrotów, bez anulowanych zamówień i dostawy",
+             color=ink2, fontsize=9, ha="left", va="top", linespacing=1.4)
+    ax.set_xticks(range(len(years)))
+    ax.set_xticklabels([str(y) for y in years], color=ink2, fontsize=8.5,
+                       rotation=45 if len(years) > 12 else 0)
+    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: zl(v)))
+    ax.tick_params(axis="y", colors=ink2, labelsize=8.5, length=0)
+    ax.tick_params(axis="x", length=0)
+    ax.grid(axis="y", color=grid, linewidth=0.8, zorder=0)
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+    ax.spines["bottom"].set_color(ink2)
+    ax.set_xlim(-0.6, len(years) - 0.4)
+    ax.set_ylim(0, max(values) * 1.1)
     fig.savefig(out_path, facecolor=surface, metadata={"Software": None})
     plt.close(fig)
 

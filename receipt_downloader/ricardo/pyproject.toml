@@ -1,0 +1,10 @@
+[project]
+name = "ricardo-purchases-downloader"
+version = "0.1.0"
+description = "Pobiera listę zakupów z ricardo.ch (Mein Ricardo, kupione)"
+requires-python = ">=3.12"
+dependencies = [
+    "playwright>=1.65.2",
+    "keyring>=25.7.0",
+    "matplotlib>=3.11.2",
+]
