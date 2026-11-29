@@ -242,7 +242,38 @@ def pln_rate(currency: str, day: datetime, cache: dict) -> float | None:
 # --------------------------------------------------------------------------- #
 # zakupy.csv
 # --------------------------------------------------------------------------- #
-SIMPLE_FIELDS = ["nr", "data", "produkt", "liczba", "cena", "cena jednostkowa", "sklep"]
+SIMPLE_FIELDS = ["nr", "data", "produkt", "liczba", "cena", "cena jednostkowa", "dostawa",
+                 "cło", "sklep"]
+
+
+def split_amount(amount: float, weights: list[float]) -> list[float]:
+    """Dzieli kwotę na części proporcjonalne do wag, co do grosza (suma części = kwota)."""
+    cents, total = round(amount * 100), sum(weights)
+    if total <= 0:
+        weights, total = [1.0] * len(weights), float(len(weights))
+    out, done, acc = [], 0, 0.0
+    for w in weights:
+        acc += w
+        upto = round(cents * acc / total)
+        out.append((upto - done) / 100)
+        done = upto
+    return out
+
+
+def add_delivery(kept: list[dict], costs: dict[str, float],
+                 field: str = "delivery") -> list[dict]:
+    """Kopie pozycji z polem `field`: koszt dostawy zamówienia (`costs`: order_id ->
+    kwota w walucie pozycji; z field="duty" cło) rozdzielony proporcjonalnie na pozycje, które zostały.
+    Zamówienie bez zatrzymanych pozycji nie ma tu dostawy."""
+    groups: dict[str, list[dict]] = {}
+    out = [dict(r) for r in kept]
+    for r in out:
+        groups.setdefault(r["order_id"], []).append(r)
+    for oid, rows in groups.items():
+        weights = [float(r["unit_price"] or 0) * int(r["quantity"]) for r in rows]
+        for r, part in zip(rows, split_amount(costs.get(oid) or 0.0, weights)):
+            r[field] = part
+    return out
 
 
 def write_simple_csv(kept: list[dict], out_path: Path, nbp_cache: Path,
@@ -250,7 +281,9 @@ def write_simple_csv(kept: list[dict], out_path: Path, nbp_cache: Path,
     """zakupy.csv - wersja do czytania: numer zakupu (1 = najstarszy), data,
     produkt, liczba, cena (razem) i cena jednostkowa w PLN, sklep. Najnowsze
     zakupy na górze. `kept` to pozycje z polami order_id, date, title, quantity,
-    unit_price, currency (bez anulowanych i zwróconych)."""
+    unit_price, currency (bez anulowanych i zwróconych) i opcjonalnie delivery (część
+    kosztu dostawy przypadająca na pozycję, patrz add_delivery) i duty (tak samo cło).
+    „cena” jest bez dostawy i cła, które w zł mają osobne kolumny."""
     cache = json.loads(nbp_cache.read_text()) if nbp_cache.exists() else {}
     n_cache = len(cache)
     rows = sorted(kept, key=lambda r: (str(r["date"]), r["order_id"]))
@@ -269,6 +302,8 @@ def write_simple_csv(kept: list[dict], out_path: Path, nbp_cache: Path,
             "liczba": r["quantity"],
             "cena": f"{unit * int(r['quantity']):.2f}" if unit is not None else "",
             "cena jednostkowa": f"{unit:.2f}" if unit is not None else "",
+            "dostawa": f"{float(r.get('delivery') or 0) * rate:.2f}" if rate else "",
+            "cło": f"{float(r.get('duty') or 0) * rate:.2f}" if rate else "",
             "sklep": shop,
         })
     out.reverse()  # najnowszy zakup na górze (numeracja nadal od najstarszego)
@@ -296,11 +331,22 @@ TOP_MIN_SHARE = 0.10  # ...tylko w kolumnach >= 10% najwyższej
 LIST_MIN_PRICE = 100  # w legendzie także wszystkie pozycje droższe niż tyle zł
 
 
+def extra_cost(r: dict) -> float:
+    """Dostawa i cło z wiersza zakupy.csv."""
+    return float(r.get("dostawa") or 0) + float(r.get("cło") or 0)
+
+
+def extra_label(rows: list[dict]) -> str:
+    """Podpis kosztów poza ceną rzeczy na wykresach."""
+    return "dostawa i cło" if any(float(r.get("cło") or 0) for r in rows) else "dostawa"
+
+
 def write_monthly_chart(rows: list[dict], out_path: Path, shop_name: str,
                         title: str | None = None, min_share: float = TOP_MIN_SHARE,
                         list_min_price: float = LIST_MIN_PRICE) -> None:
     """Wykres kolumnowy wydatków w kolejnych miesiącach z wierszy zakupy.csv
-    (z uwzględnieniem zwrotów, bez anulowanych zamówień i dostawy). W kolumnach
+    (z dostawą i cłem, z uwzględnieniem zwrotów, bez anulowanych zamówień). Dostawa
+    z cłem jest osobnym segmentem na górze kolumny i nie należy do cen pozycji. W kolumnach
     >= 10% najwyższej trzy najdroższe pozycje (cena = liczba × cena jedn.) są
     wyróżnione odcieniami niebieskiego, a ich nazwy i ceny są w legendzie pod
     wykresem. `shop_name` trafia do tytułu: „Wydatki na <shop_name> w kolejnych
@@ -315,9 +361,13 @@ def write_monthly_chart(rows: list[dict], out_path: Path, shop_name: str,
         print("  (brak matplotlib - pomijam wykres; uv sync)")
         return
     by_month: dict[str, list[tuple[float, str]]] = {}
+    delivery: dict[str, float] = {}  # miesiąc -> dostawa i cło
+    extra_name = extra_label(rows)
     for r in rows:
         if r["data"] and r["cena"]:
             by_month.setdefault(r["data"][:7], []).append((float(r["cena"]), r["produkt"]))
+            delivery[r["data"][:7]] = (delivery.get(r["data"][:7], 0.0)
+                                       + extra_cost(r))
     if not by_month:
         return
     # wszystkie miesiące od pierwszego do ostatniego, także bez zakupów (0 zł)
@@ -326,7 +376,7 @@ def write_monthly_chart(rows: list[dict], out_path: Path, shop_name: str,
     while f"{y}-{m:02d}" <= max(by_month):
         months.append(f"{y}-{m:02d}")
         y, m = (y + 1, 1) if m == 12 else (y, m + 1)
-    values = [sum(p for p, _ in by_month.get(k, [])) for k in months]
+    values = [sum(p for p, _ in by_month.get(k, [])) + delivery.get(k, 0.0) for k in months]
     total, mean, peak = sum(values), sum(values) / len(values), max(values)
 
     # (miesiąc -> lista [(cena, nazwa)] wyróżnionych, od najdroższej)
@@ -338,6 +388,7 @@ def write_monthly_chart(rows: list[dict], out_path: Path, shop_name: str,
     surface, ink, ink2, grid = "#fcfcfb", "#0b0b0b", "#52514e", "#e4e3df"
     rank_colors = ["#184f95", "#2a78d6", "#86b6ef"]  # 1., 2., 3. najdroższa (rampa niebieska)
     rest_color = "#c9c8c2"                           # pozostałe zakupy
+    delivery_color = "#e8a33d"
     def zl(v: float) -> str:
         return f"{v:,.0f} zł".replace(",", " ")  # spacja tysięcy, bez łamania
     def month_name(k: str) -> str:
@@ -381,9 +432,11 @@ def write_monthly_chart(rows: list[dict], out_path: Path, shop_name: str,
             continue
         bottom = 0.0
         segments = [(p, rank_colors[r]) for r, (p, _) in enumerate(top.get(i, []))]
-        rest = values[i] - sum(p for p, _ in segments)
+        rest = values[i] - delivery.get(k, 0.0) - sum(p for p, _ in segments)
         if rest > 0.005:
             segments.append((rest, rest_color))
+        if delivery.get(k, 0.0) > 0.005:
+            segments.append((delivery[k], delivery_color))
         for p, color in segments:  # najdroższa przy osi, pozostałe na górze
             ax.add_patch(Rectangle((i - width / 2, bottom), width, p, facecolor=color,
                                    edgecolor=surface, linewidth=1.2, zorder=2))
@@ -391,8 +444,9 @@ def write_monthly_chart(rows: list[dict], out_path: Path, shop_name: str,
 
     fig.text(0.012, Y(0.18), title or f"Wydatki na {shop_name} w kolejnych miesiącach",
              color=ink, fontsize=13, ha="left", va="top")
-    fig.text(0.012, Y(0.47), f"razem {zl(total)} · średnio {zl(mean)} / miesiąc · "
-             "z uwzględnieniem zwrotów, bez anulowanych zamówień i dostawy",
+    fig.text(0.012, Y(0.47), f"razem {zl(total)} (w tym {extra_name} {zl(sum(delivery.values()))}) · "
+             f"średnio {zl(mean)} / miesiąc · z uwzględnieniem zwrotów, "
+             "bez anulowanych zamówień",
              color=ink2, fontsize=9.5, ha="left", va="top")
     # podpisy tylko przy największym i ostatnim miesiącu (reszta: oś Y)
     hi = max(range(len(values)), key=values.__getitem__)
@@ -424,7 +478,8 @@ def write_monthly_chart(rows: list[dict], out_path: Path, shop_name: str,
     # klucz kolorów
     items = [(c, f"{n}. najdroższa pozycja") for n, c in enumerate(rank_colors, 1)]
     items.append((rest_color, "pozostałe"))
-    for (color, text), kx in zip(items, (0.012, 0.19, 0.368, 0.546)):
+    items.append((delivery_color, extra_name))
+    for (color, text), kx in zip(items, (0.012, 0.19, 0.368, 0.546, 0.66)):
         fig.patches.append(Rectangle((kx, Y(KEY_ROW + 0.135)), 0.011, 0.12 / H,
                                      facecolor=color, transform=fig.transFigure, figure=fig))
         fig.text(kx + 0.017, Y(KEY_ROW), text, color=ink2, fontsize=8.5, va="top")
@@ -439,7 +494,9 @@ def write_monthly_chart(rows: list[dict], out_path: Path, shop_name: str,
     for col, chunk in enumerate((blocks[:split], blocks[split:])):
         x0, yy = (0.012, 0.507)[col], LIST_TOP
         for i in chunk:
-            fig.text(x0, Y(yy), f"{month_name(months[i])} · razem {zl(values[i])}",
+            cost = delivery.get(months[i], 0.0)
+            fig.text(x0, Y(yy), f"{month_name(months[i])} · razem {zl(values[i])}"
+                     + (f" (w tym {extra_name} {zl(cost)})" if cost >= 0.5 else ""),
                      color=ink, fontsize=8.5, va="top", weight="bold")
             yy += LINE
             for p, name, color in listed[i]:
@@ -458,13 +515,16 @@ def write_monthly_chart(rows: list[dict], out_path: Path, shop_name: str,
 
 
 SHOP_NAMES = {"allegro": "Allegro", "aliexpress": "AliExpress", "amazon": "Amazon",
-              "ricardo": "ricardo.ch", "galaxus": "Galaxus"}
+              "ricardo": "ricardo.ch", "galaxus": "Galaxus", "inpost": "InPost Buy"}
+# stałe kolory sklepów, niezależne od kolejności sum
+SHOP_COLORS = {"allegro": "#184f95", "aliexpress": "#e8a33d", "ricardo": "#2fa37a",
+               "galaxus": "#d0587e", "amazon": "#9b59b6", "inpost": "#7f7f7f"}
 
 
 def write_yearly_chart(rows: list[dict], out_path: Path, shop_name: str,
                        title: str | None = None) -> None:
     """Wykres kolumnowy wydatków w kolejnych latach z wierszy zakupy.csv (te same
-    kwoty co w write_monthly_chart). Każda kolumna ma podpis z kwotą; ostatni rok
+    kwoty co w write_monthly_chart, z dostawą i cłem). Każda kolumna ma podpis z kwotą; ostatni rok
     jest zaznaczony jaśniej, jeśli dane kończą się przed grudniem. Gdy wiersze są
     z kilku sklepów (kolumna „sklep”), kolumny są podzielone na sklepy z legendą."""
     try:
@@ -476,13 +536,17 @@ def write_yearly_chart(rows: list[dict], out_path: Path, shop_name: str,
         return
     by_year: dict[int, float] = {}
     by_shop: dict[str, dict[int, float]] = {}
+    delivery: dict[int, float] = {}  # rok -> dostawa i cło
+    extra_name = extra_label(rows)
     last = ""
     for r in rows:
         if r["data"] and r["cena"]:
             y = int(r["data"][:4])
-            by_year[y] = by_year.get(y, 0.0) + float(r["cena"])
+            cost = extra_cost(r)
+            by_year[y] = by_year.get(y, 0.0) + float(r["cena"]) + cost
+            delivery[y] = delivery.get(y, 0.0) + cost
             shop = by_shop.setdefault(r.get("sklep", ""), {})
-            shop[y] = shop.get(y, 0.0) + float(r["cena"])
+            shop[y] = shop.get(y, 0.0) + float(r["cena"]) + cost
             last = max(last, r["data"][:10])
     if not by_year:
         return
@@ -504,12 +568,11 @@ def write_yearly_chart(rows: list[dict], out_path: Path, shop_name: str,
     ax = fig.add_axes((0.6 / W, 0.6 / H, 1 - 0.9 / W, 1 - 1.75 / H))
     ax.set_facecolor(surface)
     if len(shops) > 1:
-        shop_colors = ["#184f95", "#e8a33d", "#2fa37a", "#d0587e", "#9b59b6", "#7f7f7f"]
         bottom = [0.0] * len(years)
-        for n, s in enumerate(shops):
+        for s in shops:
             part = [by_shop[s].get(y, 0.0) for y in years]
             ax.bar(range(len(years)), part, width=0.66, bottom=bottom, zorder=2,
-                   color=shop_colors[n % len(shop_colors)], edgecolor=surface,
+                   color=SHOP_COLORS.get(s, "#b0aea6"), edgecolor=surface,
                    linewidth=1.0,
                    label=f"{SHOP_NAMES.get(s, s)} · {zl(sum(part))}")
             bottom = [b + p for b, p in zip(bottom, part)]
@@ -518,7 +581,13 @@ def write_yearly_chart(rows: list[dict], out_path: Path, shop_name: str,
         colors = [bar] * len(years)
         if partial:
             colors[-1] = bar_partial
-        ax.bar(range(len(years)), values, width=0.66, color=colors, zorder=2)
+        costs = [delivery.get(y, 0.0) for y in years]
+        ax.bar(range(len(years)), [v - c for v, c in zip(values, costs)], width=0.66,
+               color=colors, zorder=2)
+        if sum(costs) > 0.005:
+            ax.bar(range(len(years)), costs, width=0.66, color="#e8a33d", zorder=2,
+                   bottom=[v - c for v, c in zip(values, costs)], label=extra_name)
+            ax.legend(loc="upper left", frameon=False, fontsize=8.5, labelcolor=ink2)
     for i, v in enumerate(values):
         if v > 0:
             ax.annotate(zl(v), (i, v), xytext=(0, 3), textcoords="offset points",
@@ -532,7 +601,8 @@ def write_yearly_chart(rows: list[dict], out_path: Path, shop_name: str,
              color=ink, fontsize=13, ha="left", va="top")
     fig.text(0.6 / W, 1 - 0.52 / H,
              f"razem {zl(total)} · średnio {zl(sum(full) / len(full))} / pełny rok{note}\n"
-             "z uwzględnieniem zwrotów, bez anulowanych zamówień i dostawy",
+             f"w tym {extra_name} {zl(sum(delivery.values()))} · z uwzględnieniem zwrotów, "
+             "bez anulowanych zamówień",
              color=ink2, fontsize=9, ha="left", va="top", linespacing=1.4)
     ax.set_xticks(range(len(years)))
     ax.set_xticklabels([str(y) for y in years], color=ink2, fontsize=8.5,

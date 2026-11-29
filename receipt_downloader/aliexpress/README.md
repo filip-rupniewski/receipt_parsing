@@ -96,9 +96,12 @@ import charges”…), są w `orders.json`.
 Pomija anulowane i nieopłacone zamówienia oraz zwrócone sztuki. Przy częściowym zwrocie
 pieniędzy (np. rekompensata za brakującą część) pozycja zostaje, ale z ceną
 pomniejszoną o zwrot. Kolumny: `order_id`, `date`, `seller`, `product_id`, `title`,
-`sku`, `quantity`, `unit_price`, `total` (= ilość × cena), `currency`, `url`. Koszt
-dostawy, cło i kupony AliExpress dla całego zamówienia nie są wliczone. Ceny są cenami
-pozycji, tak jak w Allegro i Amazonie.
+`sku`, `quantity`, `unit_price`, `total`, `discount`, `currency`, `url`. Rabaty całego
+zamówienia (kupony, monety) są rozdzielone na pozycje proporcjonalnie do wartości:
+`unit_price` i `total` są po rabacie, a `discount` to odjęta część (w `items.csv` zostają
+ceny oryginalne i rabat zamówienia w kolumnie `discounts`). Koszt dostawy ma w `zakupy.csv`
+osobną kolumnę `dostawa`, a cło i podatek („Estimated import charges”) kolumnę `cło`.
+Wykresy zawierają oba.
 
 `dane/aliexpress_purchases/zakupy.csv` to uproszczona wersja `items_kept.csv` do
 czytania, w tym samym formacie co w Allegro i Amazonie (wspólny kod w `../common.py`).

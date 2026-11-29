@@ -84,7 +84,8 @@ w `orders.json`.
 `dane/amazon_purchases/items_kept.csv` zawiera tylko to, co zostało u Ciebie. Pomija
 anulowane pozycje i zwrócone sztuki, także zwroty jeszcze w toku. Kolumny: `order_id`,
 `date`, `asin`, `title`, `quantity`, `unit_price`, `total` (= ilość × cena), `currency`,
-`url`, `seller` (sprzedawca). Koszt dostawy nie jest wliczony.
+`url`, `seller` (sprzedawca). Koszt dostawy nie jest wliczony (w `zakupy.csv`
+ma osobną kolumnę `dostawa`, a wykres go zawiera).
 
 `dane/amazon_purchases/zakupy.csv` to uproszczona wersja `items_kept.csv` do czytania,
 w tym samym formacie co w Allegro (wspólny kod w `../common.py`). Nazwa produktu jest
@@ -100,7 +101,7 @@ zakupem. Kursy są zapisywane w `dane/amazon_raw/nbp_rates.json`.
 
 `dane/amazon_purchases/wydatki_miesiecznie.png` to wykres kolumnowy wydatków
 w kolejnych miesiącach, taki sam jak w Allegro (wspólny kod w `../common.py`), policzony
-z `zakupy.csv` (z uwzględnieniem zwrotów, bez anulowanych zamówień i dostawy). Miesiące
+z `zakupy.csv` (z dostawą i z uwzględnieniem zwrotów, bez anulowanych zamówień). Miesiące
 bez zakupów mają 0 zł. W kolumnach, które mają co najmniej 10% wysokości najwyższej,
 trzy najdroższe pozycje są zaznaczone odcieniami niebieskiego. Pod wykresem jest lista
 pogrupowana po miesiącach: wyróżnione pozycje oraz wszystkie pozostałe droższe niż

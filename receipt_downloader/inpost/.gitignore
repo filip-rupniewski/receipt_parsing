@@ -1,0 +1,6 @@
+# Dane osobowe: wspólne prywatne repozytorium .git-private (bez remote), patrz README
+dane/
+# Surowe maile (pełne dane osobowe) - nie trafiają do żadnego repo
+maile_surowe/
+*.eml
+.venv/

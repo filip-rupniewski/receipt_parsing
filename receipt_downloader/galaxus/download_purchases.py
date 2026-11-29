@@ -386,7 +386,10 @@ def rebuild_outputs() -> list[dict]:
                      "url": f"{ORDERS_URL}/{o['order_id']}"})
     write_csv(rows, OUTPUT_DIR / "items.csv", ITEM_FIELDS)
     write_csv(kept, OUTPUT_DIR / "items_kept.csv", KEPT_FIELDS)
-    simple = common.write_simple_csv(kept, OUTPUT_DIR / "zakupy.csv", NBP_CACHE, "galaxus")
+    simple = common.write_simple_csv(  # opłaty poza pozycjami jak dostawa
+        common.add_delivery(kept, {o["order_id"]: sum(v for _, v in o.get("fees", []))
+                                   for o in orders if o["priced"]}),
+        OUTPUT_DIR / "zakupy.csv", NBP_CACHE, "galaxus")
     common.write_monthly_chart(simple, OUTPUT_DIR / "wydatki_miesiecznie.png", "Galaxus")
     common.write_yearly_chart(simple, OUTPUT_DIR / "wydatki_roczne.png", "Galaxus")
     total = sum(float(k["total"]) for k in kept)

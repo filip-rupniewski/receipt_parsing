@@ -1012,7 +1012,9 @@ def write_outputs(rows: list[dict], out_dir: Path) -> list[dict]:
         w = csv.DictWriter(f, fieldnames=KEPT_FIELDS + ["source"])
         w.writeheader()
         w.writerows(kept)
-    common.write_simple_csv(kept, out_dir / "zakupy.csv", NBP_CACHE, "allegro")
+    costs = {r["order_id"]: float(r["delivery_cost"] or 0) for r in rows}
+    common.write_simple_csv(common.add_delivery(kept, costs), out_dir / "zakupy.csv",
+                            NBP_CACHE, "allegro")
     return kept
 
 

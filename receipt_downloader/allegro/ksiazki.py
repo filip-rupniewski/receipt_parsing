@@ -80,7 +80,7 @@ PRODUCT = re.compile(
     r"szczotk|miotł|zmiotk|\bmop\b|ścier|płyn|proszek|kapsułk|pojemnik|\bkosz\b|deska|talerz|"
     r"garnek|patelni|\bforma\b|blacha|\bnóż\b|nożyk|obierac|zaparzacz|dzbanek|kawiark|czajnik|"
     r"ręcznik|pościel|\bkoc\b|dywan|zasłon|rolet|fotel|krzesł|biurko|szafk|półk|wieszak|uchwyt|"
-    r"gałk|zawias|klamk|śrub|wiert|\bbit\b|taśm|klej|żywic|silikon|filtr|odkurzacz|pralk|"
+    r"gałk|zawias|klamk|śrub|wiert|klucz nasad|\bbit\b|taśm|klej|żywic|silikon|filtr|odkurzacz|pralk|"
     r"hydrostat|pompa|dysza|kołpak|kuchenk|syfon|suszark|lupa|papier ksero|gilotyna|parasol|"
     r"walizk|toreb|plecak|\bmata\b|prusak|karaluch|odświeżacz|dezodorant|szampon|mydł|\bkrem\b|"
     r"ałun|magnezja|rzepy|command|magnes|kółka|amortyzator|odbojnik|skóra naturalna|portret|"
@@ -152,7 +152,7 @@ def all_kept() -> list[dict]:
         api = list(csv.DictReader(f))
     with open(dp.OUTPUT_DIR / "items_kept.csv", newline="", encoding="utf-8") as f:
         kept = list(csv.DictReader(f))
-    return kept + dp.older_email_items(api)
+    return dp.with_delivery(kept + dp.older_email_items(api), api)
 
 
 # --------------------------------------------------------------------------- #

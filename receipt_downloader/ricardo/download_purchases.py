@@ -192,7 +192,9 @@ def rebuild_outputs() -> list[dict]:
     write_csv(rows, OUTPUT_DIR / "items.csv", ITEM_FIELDS)
     kept = [r for r in rows if not CANCELLED_RE.search(r["status"])]
     write_csv(kept, OUTPUT_DIR / "items_kept.csv", KEPT_FIELDS)
-    simple = common.write_simple_csv(kept, OUTPUT_DIR / "zakupy.csv", NBP_CACHE, "ricardo")
+    simple = common.write_simple_csv(
+        common.add_delivery(kept, {r["order_id"]: float(r["delivery_cost"]) for r in kept}),
+        OUTPUT_DIR / "zakupy.csv", NBP_CACHE, "ricardo")
     common.write_monthly_chart(simple, OUTPUT_DIR / "wydatki_miesiecznie.png", "ricardo.ch")
     common.write_yearly_chart(simple, OUTPUT_DIR / "wydatki_roczne.png", "ricardo.ch")
     chf = sum(float(r["total"]) for r in kept)

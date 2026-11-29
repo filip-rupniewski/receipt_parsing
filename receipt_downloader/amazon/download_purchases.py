@@ -865,7 +865,9 @@ def rebuild_outputs() -> list[dict]:
         w = csv.DictWriter(f, fieldnames=KEPT_FIELDS)
         w.writeheader()
         w.writerows(kept)
-    simple = common.write_simple_csv(kept, OUTPUT_DIR / "zakupy.csv", NBP_CACHE, "amazon")
+    simple = common.write_simple_csv(
+        common.add_delivery(kept, {o["orderId"]: o["delivery_cost"] or 0.0 for o in orders}),
+        OUTPUT_DIR / "zakupy.csv", NBP_CACHE, "amazon")
     common.write_monthly_chart(simple, OUTPUT_DIR / "wydatki_miesiecznie.png", "Amazonie")
     n_ret = sum(1 for r in rows if r["item_status"] == "returned")
     print(f"Zamówień: {len(orders)}, pozycji: {len(rows)} (zwróconych: {n_ret}), "

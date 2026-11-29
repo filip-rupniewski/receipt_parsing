@@ -1032,10 +1032,10 @@ def merge_orders() -> list[dict]:
 
 ITEM_FIELDS = ["order_id", "date", "seller", "order_status", "status_text", "order_total",
                "product_id", "title", "sku", "quantity", "unit_price", "currency",
-               "delivery_cost", "item_status", "returned_quantity", "refund_amount",
+               "delivery_cost", "discounts", "item_status", "returned_quantity", "refund_amount",
                "refund_currency", "order_refund_total", "return_info", "payment_id", "url"]
 KEPT_FIELDS = ["order_id", "date", "seller", "product_id", "title", "sku", "quantity",
-               "unit_price", "total", "currency", "url"]
+               "unit_price", "total", "discount", "currency", "url"]
 
 
 def flatten(orders: list[dict]) -> list[dict]:
@@ -1048,7 +1048,8 @@ def flatten(orders: list[dict]) -> list[dict]:
                 "order_total": o["total"], "product_id": it["product_id"],
                 "title": it["title"], "sku": it["sku"], "quantity": it["quantity"],
                 "unit_price": it["unit_price"], "currency": it["currency"] or o["currency"],
-                "delivery_cost": o["delivery_cost"], "item_status": it["state"],
+                "delivery_cost": o["delivery_cost"], "discounts": o["discounts"],
+                "item_status": it["state"],
                 "returned_quantity": it["returned_quantity"] or "",
                 "refund_amount": it["refund_amount"] or "",
                 "refund_currency": it["refund_currency"] or "",
@@ -1059,12 +1060,30 @@ def flatten(orders: list[dict]) -> list[dict]:
     return rows
 
 
+def discount_shares(rows: list[dict]) -> dict[int, float]:
+    """id(wiersza) -> część rabatu zamówienia (ujemna) przypadająca na całą pozycję,
+    także zwróconą. Anulowane pozycje i te bez ceny nie biorą udziału."""
+    groups: dict[str, list[dict]] = {}
+    for r in rows:
+        if r["item_status"] != "cancelled" and r["unit_price"] is not None and r["discounts"]:
+            groups.setdefault(r["order_id"], []).append(r)
+    out: dict[int, float] = {}
+    for items in groups.values():
+        parts = common.split_amount(float(items[0]["discounts"]), [
+            float(r["unit_price"]) * int(r["quantity"]) for r in items])
+        out |= {id(r): part for r, part in zip(items, parts)}
+    return out
+
+
 def kept_items(rows: list[dict]) -> list[dict]:
     """Pozycje, które zostały u kupującego: bez anulowanych / nieopłaconych
     zamówień i bez zwróconych sztuk. Przy częściowym zwrocie pieniędzy (np.
     rekompensata za brakującą część) pozycja zostaje z ceną pomniejszoną
-    o zwrot. Pozycje bez ceny są pomijane."""
+    o zwrot. Pozycje bez ceny są pomijane. Rabaty całego zamówienia (kupony, monety)
+    są rozdzielone na pozycje proporcjonalnie do wartości: unit_price i total są po
+    rabacie, a `discount` to część rabatu odjęta od pozycji."""
     out = []
+    shares = discount_shares(rows)
     for r in rows:
         if r["item_status"] == "cancelled" or r["unit_price"] is None:
             continue
@@ -1074,9 +1093,12 @@ def kept_items(rows: list[dict]) -> list[dict]:
         total = float(r["unit_price"]) * qty
         if r["item_status"] == "partially_refunded" and r["refund_currency"] in ("", r["currency"]):
             total = max(float(r["unit_price"]) * int(r["quantity"]) - float(r["refund_amount"]), 0)
+        discount = round(shares.get(id(r), 0.0) * qty / int(r["quantity"]), 2)
+        discount = max(discount, -total)
+        total = round(total + discount, 2)
         out.append({k: r.get(k) for k in KEPT_FIELDS}
                    | {"quantity": qty, "unit_price": round(total / qty, 2),
-                      "total": f"{total:.2f}"})
+                      "total": f"{total:.2f}", "discount": f"{discount:.2f}" if discount else ""})
     return out
 
 
@@ -1159,7 +1181,13 @@ def rebuild_outputs() -> list[dict]:
         w = csv.DictWriter(f, fieldnames=KEPT_FIELDS)
         w.writeheader()
         w.writerows(kept)
-    simple = common.write_simple_csv(kept, OUTPUT_DIR / "zakupy.csv", NBP_CACHE, "aliexpress")
+    # cena jednostkowa bez zaokrąglenia, żeby liczba × cena dała dokładną wartość po rabacie
+    paid = [r | {"unit_price": float(r["total"]) / r["quantity"]} for r in kept]
+    simple = common.write_simple_csv(
+        common.add_delivery(
+            common.add_delivery(paid, {o["orderId"]: o["delivery_cost"] or 0.0 for o in orders}),
+            {o["orderId"]: o["tax"] or 0.0 for o in orders}, "duty"),
+        OUTPUT_DIR / "zakupy.csv", NBP_CACHE, "aliexpress")
     common.write_monthly_chart(simple, OUTPUT_DIR / "wydatki_miesiecznie.png", "AliExpress")
     common.write_yearly_chart(simple, OUTPUT_DIR / "wydatki_roczne.png", "AliExpress")
     recent = last_years(simple, CHART_RECENT_YEARS)

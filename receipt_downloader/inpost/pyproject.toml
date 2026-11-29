@@ -1,0 +1,8 @@
+[project]
+name = "inpost-purchases-downloader"
+version = "0.1.0"
+description = "Lista zakupów z InPost Buy (aplikacja InPost Mobile) z maili"
+requires-python = ">=3.12"
+dependencies = [
+    "matplotlib>=3.11.2",
+]

@@ -1,5 +1,5 @@
-"""Wykres rocznych wydatków we wszystkich sklepach razem (Allegro, AliExpress, ricardo.ch, Galaxus,
-Amazon), z podziałem kolumn na sklepy. Czyta gotowe zakupy.csv każdego sklepu
+"""Wykres rocznych wydatków we wszystkich sklepach razem (Allegro, AliExpress, ricardo.ch,
+Galaxus, Amazon, InPost Buy), z podziałem kolumn na sklepy. Czyta gotowe zakupy.csv każdego sklepu
 (Allegro bez pozycji z etykietami) i zapisuje wydatki_roczne_sklepy.png obok
 tego skryptu. Uruchomienie: uv run --project allegro python wydatki_razem.py"""
 import csv
@@ -12,7 +12,8 @@ SOURCES = [HERE / "allegro/dane/allegro_purchases/zakupy.csv",
            HERE / "aliexpress/dane/aliexpress_purchases/zakupy.csv",
            HERE / "amazon/dane/amazon_purchases/zakupy.csv",
            HERE / "ricardo/dane/ricardo_purchases/zakupy.csv",
-           HERE / "galaxus/dane/galaxus_purchases/zakupy.csv"]
+           HERE / "galaxus/dane/galaxus_purchases/zakupy.csv",
+           HERE / "inpost/dane/inpost_purchases/zakupy.csv"]
 OUT = HERE / "wydatki_roczne_sklepy.png"
 
 if __name__ == "__main__":

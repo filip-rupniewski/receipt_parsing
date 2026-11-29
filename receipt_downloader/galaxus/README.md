@@ -66,7 +66,7 @@ Przed zapisem skrypt usuwa adresy dostawy i faktury, imiona, telefony i tokeny.
   zamówień pokazuje natomiast kwotę bez odliczonych zwrotów.
 - **Opłaty poza pozycjami** (`accountingItems`, np. „Minimum order surcharge” 4,90 CHF
   przy małym zamówieniu) są w kolumnie `order_fees` w `items.csv`, ale jak dostawa
-  w innych sklepach nie trafiają do `zakupy.csv`. Osobnej linii z dostawą nie było.
+  w innych sklepach mają w `zakupy.csv` kolumnę `dostawa` i są na wykresach. Osobnej linii z dostawą nie było.
 
 ## Droga zapasowa: tekst strony
 

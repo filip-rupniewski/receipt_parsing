@@ -546,7 +546,8 @@ KEPT_FIELDS = ["order_id", "date", "seller", "offer_id", "title", "quantity",
 def kept_items(rows: list[dict]) -> list[dict]:
     """Pozycje, które zostały u kupującego: bez anulowanych zamówień i bez
     zwróconych sztuk (zwrot zgłoszony, także w trakcie weryfikacji). Pozycja
-    zwrócona częściowo zostaje z pomniejszoną ilością."""
+    zwrócona częściowo zostaje z pomniejszoną ilością. Zwrot, przy którym sprzedający
+    odmówił oddania pieniędzy, nie liczy się jako zwrot."""
     out = []
     for r in rows:
         if r["order_status"] == "ORDER_CANCELLED":
@@ -555,6 +556,8 @@ def kept_items(rows: list[dict]) -> list[dict]:
         returned = int(r.get("returned_quantity") or r.get("refunded_quantity") or 0)
         if r.get("refund_amount") and not returned:
             returned = qty  # zwrot samej kwoty bez liczby sztuk: produkt odesłany
+        if "odmówił zwrotu" in (r.get("return_status") or "") and not r.get("refund_amount"):
+            returned = 0  # sprzedający nie oddał pieniędzy: wydatek zostaje
         kept_qty = qty - returned
         if kept_qty <= 0:
             continue
@@ -600,6 +603,18 @@ def older_email_items(api_rows: list[dict]) -> list[dict]:
             and (first_api is None or r["date"] < first_api)]
 
 
+def with_delivery(kept: list[dict], rows: list[dict]) -> list[dict]:
+    """Pozycje z API i z maili z częścią kosztu dostawy zamówienia (common.add_delivery).
+    Liczone przed odjęciem pozycji z etykietami, żeby w zamówieniu mieszanym każda
+    pozycja miała swoją część dostawy. `rows` to wszystkie pozycje z API."""
+    costs: dict[str, float] = {}
+    if GMAIL_KEPT.exists():
+        with open(GMAIL_KEPT.with_name("items.csv"), newline="", encoding="utf-8") as f:
+            costs = {r["order_id"]: float(r["delivery_cost"] or 0) for r in csv.DictReader(f)}
+    costs |= {r["order_id"]: float(r["delivery_cost"] or 0) for r in rows}
+    return common.add_delivery(kept, costs)
+
+
 def rebuild_outputs() -> list[dict]:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     # łączymy z poprzednimi pobraniami (Allegro pokazuje tylko ostatnie zakupy
@@ -631,7 +646,8 @@ def rebuild_outputs() -> list[dict]:
     # items.csv i items_kept.csv zostają tylko z API
     older = older_email_items(rows)
     skip = labelled_items()
-    own = [r for r in kept + older if (r["order_id"], str(r["offer_id"])) not in skip]
+    own = [r for r in with_delivery(kept + older, rows)
+           if (r["order_id"], str(r["offer_id"])) not in skip]
     simple = common.write_simple_csv(own, OUTPUT_DIR / "zakupy.csv", NBP_CACHE, "allegro")
     common.write_monthly_chart(simple, OUTPUT_DIR / "wydatki_miesiecznie.png", "Allegro")
     common.write_yearly_chart(

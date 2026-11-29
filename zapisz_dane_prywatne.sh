@@ -24,6 +24,7 @@ DANE=(
   "receipt_downloader/aliexpress/dane"
   "receipt_downloader/ricardo/dane"
   "receipt_downloader/galaxus/dane"
+  "receipt_downloader/inpost/dane"
   receipt_downloader/analiza_*.md   # wszystkie analizy (bez cudzysłowu: wzorzec)
   receipt_downloader/wydatki_*.png   # wykresy wszystkich sklepów razem
 )
