@@ -4,5 +4,6 @@ version = "0.1.0"
 description = "Pobiera paragony z moja.biedronka.pl i zapisuje je jako JSON"
 requires-python = ">=3.12"
 dependencies = [
+    "matplotlib>=3.11.2",
     "playwright>=1.48",
 ]

@@ -3,9 +3,11 @@ Statystyki zakupów w Biedronce: ile wydajesz tygodniowo, na co, kiedy i gdzie.
 
 Czyta biedronka_receipts_parsed/all_receipts.json (paragony) oraz
 biedronka_receipts_parsed/biedronka_receipts.csv (pozycje z czytelnymi nazwami
-i kategoriami) i zapisuje raport w Markdown:
+i kategoriami) i zapisuje raport w Markdown oraz dwa wykresy kolumnowe:
 
     analiza_wydatkow.md
+    wydatki_tygodniowe.png   (tydzień = poniedziałek–niedziela)
+    wydatki_miesieczne.png
 
 Średnia tygodniowa = suma wydatków / liczba dni od pierwszego do ostatniego
 paragonu * 7.
@@ -29,6 +31,9 @@ PARSED_DIR = BASE_DIR / "biedronka_receipts_parsed"
 RECEIPTS_FILE = PARSED_DIR / "all_receipts.json"
 ITEMS_FILE = PARSED_DIR / "biedronka_receipts.csv"
 REPORT_FILE = BASE_DIR / "analiza_wydatkow.md"
+WEEKLY_CHART = BASE_DIR / "wydatki_tygodniowe.png"
+MONTHLY_CHART = BASE_DIR / "wydatki_miesieczne.png"
+MONTHS_PL = ["sty", "lut", "mar", "kwi", "maj", "cze", "lip", "sie", "wrz", "paź", "lis", "gru"]
 
 WEEKDAYS = ["poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela"]
 TIME_OF_DAY = [  # (od godziny, do godziny wyłącznie, nazwa)
@@ -123,6 +128,8 @@ def report(receipts: list[dict], items: list[dict]) -> str:
     ]))
     out.append("")
     out.append("Pierwszy i ostatni tydzień mogą być niepełne.")
+    out += ["", f"![Wydatki tygodniowe]({WEEKLY_CHART.name})", "",
+            f"![Wydatki miesięczne]({MONTHLY_CHART.name})"]
 
     # --- na co ---
     by_cat: dict[str, float] = defaultdict(float)
@@ -220,6 +227,91 @@ def report(receipts: list[dict], items: list[dict]) -> str:
     return "\n".join(out)
 
 
+def period_totals(receipts: list[dict], monthly: bool) -> tuple[list[date], list[float]]:
+    """Sumy w kolejnych tygodniach (od poniedziałku) lub miesiącach, także pustych (0 zł)."""
+    def start(d: date) -> date:
+        return d.replace(day=1) if monthly else d - timedelta(days=d.weekday())
+
+    def step(d: date) -> date:
+        if monthly:
+            return date(d.year + d.month // 12, d.month % 12 + 1, 1)
+        return d + timedelta(days=7)
+
+    sums: dict[date, float] = defaultdict(float)
+    for r in receipts:
+        sums[start(r["dt"].date())] += r["total"]
+    keys, k = [], min(sums)
+    while k <= max(sums):
+        keys.append(k)
+        k = step(k)
+    return keys, [sums.get(k, 0.0) for k in keys]
+
+
+def write_chart(receipts: list[dict], monthly: bool, out_path: Path) -> None:
+    """Wykres kolumnowy w stylu wykresów sklepów internetowych (../common.py).
+    Niepełny ostatni okres (trwający tydzień lub miesiąc) jest jaśniejszy
+    i nie wchodzi do średniej."""
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        print("  (brak matplotlib - pomijam wykresy; uv sync)")
+        return
+    keys, values = period_totals(receipts, monthly)
+    last_day = max(r["dt"].date() for r in receipts)
+    end_of_last = (date(keys[-1].year + keys[-1].month // 12, keys[-1].month % 12 + 1, 1)
+                   if monthly else keys[-1] + timedelta(days=7)) - timedelta(days=1)
+    partial = last_day < end_of_last and date.today() <= end_of_last
+    full = values[:-1] if partial and len(values) > 1 else values
+    mean = sum(full) / len(full)
+
+    surface, ink, ink2, grid = "#fcfcfb", "#0b0b0b", "#52514e", "#e4e3df"
+    bar, bar_partial = "#2a78d6", "#86b6ef"
+    plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10})
+    fig, ax = plt.subplots(figsize=(max(7.5, 0.55 * len(keys) + 2.5), 4.4), dpi=150)
+    fig.patch.set_facecolor(surface)
+    ax.set_facecolor(surface)
+    colors = [bar] * len(keys)
+    if partial:
+        colors[-1] = bar_partial
+    ax.bar(range(len(keys)), values, color=colors, width=0.7, zorder=2)
+    ax.axhline(mean, color=ink2, linestyle=(0, (4, 3)), linewidth=1, zorder=3)
+    peak = max(values) or 1
+    for i, v in enumerate(values):
+        if v:
+            ax.text(i, v + peak * 0.015, f"{v:.0f}", color=ink, fontsize=8, ha="center",
+                    va="bottom")
+    if monthly:
+        labels = [f"{MONTHS_PL[k.month - 1]}\n{k.year}" if i == 0 or k.month == 1
+                  else MONTHS_PL[k.month - 1] for i, k in enumerate(keys)]
+    else:
+        labels = [f"{k:%d.%m}" for k in keys]
+    ax.set_xticks(range(len(keys)))
+    ax.set_xticklabels(labels, color=ink2, fontsize=8.5,
+                       rotation=0 if monthly or len(keys) <= 16 else 90)
+    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:.0f} zł"))
+    ax.tick_params(axis="y", colors=ink2, labelsize=8.5, length=0)
+    ax.tick_params(axis="x", length=0)
+    ax.grid(axis="y", color=grid, linewidth=0.8, zorder=0)
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+    ax.spines["bottom"].set_color(ink2)
+    ax.set_ylim(0, peak * 1.15)
+    what = "miesiącach" if monthly else "tygodniach (od poniedziałku)"
+    ax.set_title(f"Wydatki w Biedronce w kolejnych {what}", color=ink, fontsize=12,
+                 loc="left", pad=34 if partial else 22)
+    unit = "miesięcy" if monthly else "tygodni"
+    note = (f"Razem {zl(sum(values))}. Linia przerywana: średnio {zl(mean)} "
+            f"(z {len(full)} {unit}" + (", bez trwającego" if partial else "") + ").")
+    if partial:
+        note += f"\nOstatnia, jaśniejsza kolumna jeszcze trwa (dane do {last_day:%d.%m.%Y})."
+    ax.text(0, 1.02, note, transform=ax.transAxes, color=ink2, fontsize=8.5, va="bottom")
+    fig.tight_layout()
+    fig.savefig(out_path, facecolor=surface)
+    plt.close(fig)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -233,6 +325,9 @@ def main(argv: list[str] | None = None) -> None:
         return
     REPORT_FILE.write_text(report(receipts, items), encoding="utf-8")
     print(f"Zapisano analizę wydatków -> {REPORT_FILE.name}")
+    write_chart(receipts, False, WEEKLY_CHART)
+    write_chart(receipts, True, MONTHLY_CHART)
+    print(f"Zapisano wykresy -> {WEEKLY_CHART.name}, {MONTHLY_CHART.name}")
 
 
 if __name__ == "__main__":

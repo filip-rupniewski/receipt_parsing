@@ -7,7 +7,8 @@ zamienia je na czytelny JSON i CSV i liczy statystyki wydatków.
 moja.biedronka.pl ──download_receipts.py──▶ biedronka_receipts_jsons/   (oryginalne e-paragony)
                     convert_receipts.py ──▶ biedronka_receipts_parsed/  (JSON: paragony, pozycje)
                     export_csv.py       ──▶ biedronka_receipts_parsed/biedronka_receipts.csv
-                    analyze_spending.py ──▶ analiza_wydatkow.md
+                    analyze_spending.py ──▶ analiza_wydatkow.md, wydatki_tygodniowe.png,
+                                            wydatki_miesieczne.png
 ```
 
 Wystarczy uruchomić `download_receipts.py`: po pobraniu nowych paragonów pozostałe kroki
@@ -26,7 +27,7 @@ uv sync
 uv run playwright install chromium
 ```
 
-Ten folder ma własne środowisko uv (tylko Playwright), niezależne od głównego projektu.
+Ten folder ma własne środowisko uv (Playwright i matplotlib do wykresów), niezależne od głównego projektu.
 
 ## Użycie
 
@@ -116,6 +117,14 @@ Zapisuje raport `analiza_wydatkow.md`:
 - dni tygodnia, pora dnia i godziny zakupów, lista wszystkich wizyt,
 - sklepy.
 
+Obok raportu zapisuje dwa wykresy kolumnowe (oba są też wstawione w raport):
+
+- `wydatki_tygodniowe.png`: suma w każdym tygodniu (poniedziałek–niedziela), podpisanym datą poniedziałku,
+- `wydatki_miesieczne.png`: suma w każdym miesiącu.
+
+Tygodnie i miesiące bez zakupów mają 0 zł. Przerywana linia to średnia. Trwający tydzień lub miesiąc
+ma jaśniejszą kolumnę i nie wchodzi do średniej. Wykresy uwzględniają `--since` i `--until`.
+
 Średnia tygodniowa = suma wydatków / liczba dni od pierwszego do ostatniego paragonu × 7.
 
 ## Pliki do ręcznego uzupełniania
@@ -147,4 +156,4 @@ z nazwy. Plik używa nazw z kasy.
 
 W `.gitignore` (dane osobowe i lokalne): `credentials.json`, `.browser_profile/`,
 `biedronka_receipts_jsons/`, `biedronka_receipts_parsed/`, `discovery/`,
-`analiza_wydatkow.md`, `paragon_*.json`.
+`analiza_wydatkow.md`, `wydatki_*.png`, `paragon_*.json`.

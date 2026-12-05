@@ -19,6 +19,7 @@ DANE=(
   "receipt_downloader/biedronka/biedronka_receipts_jsons"
   "receipt_downloader/biedronka/biedronka_receipts_parsed"
   "receipt_downloader/biedronka/analiza_wydatkow.md"
+  receipt_downloader/biedronka/wydatki_*.png   # wykresy tygodniowy i miesięczny
   "receipt_downloader/allegro/dane"
   "receipt_downloader/amazon/dane"
   "receipt_downloader/aliexpress/dane"

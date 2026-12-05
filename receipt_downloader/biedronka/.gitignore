@@ -12,3 +12,5 @@ discovery/
 paragon_*.json
 # Raport generowany z danych osobowych (analyze_spending.py)
 analiza_wydatkow.md
+# Wykresy z danych osobowych (analyze_spending.py)
+wydatki_*.png
