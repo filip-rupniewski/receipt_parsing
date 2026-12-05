@@ -1,4 +1,4 @@
-# biedronka_receipt_downloader
+# biedronka: e-paragony z Moja Biedronka
 
 Pobiera e-paragony z [Moja Biedronka](https://moja.biedronka.pl/panel/paragons),
 zamienia je na czytelny JSON i CSV i liczy statystyki wydatków.
@@ -15,12 +15,12 @@ uruchamiają się automatycznie. Każdy krok można też uruchomić osobno.
 
 Pobrane paragony (`biedronka_receipts_jsons/`, `biedronka_receipts_parsed/`) i
 `analiza_wydatkow.md` nie trafiają na GitHub. Ich historię zapisuje
-`../zapisz_dane_prywatne.sh` w prywatnym repozytorium `.git-private` (opis w głównym README).
+`../../zapisz_dane_prywatne.sh` w prywatnym repozytorium `.git-private` (opis w głównym README).
 
 ## Pierwsza konfiguracja
 
 ```
-cd biedronka_receipt_downloader
+cd receipt_downloader/biedronka
 cp credentials.example.json credentials.json   # wpisz numer telefonu i hasło
 uv sync
 uv run playwright install chromium
@@ -129,7 +129,7 @@ a wpisane wartości zostają. Po zmianach uruchom `uv run export_csv.py`
 `nazwa z kasy;nazwa czytelna;kategoria`, np.
 `HerbRemseyOwoceLeśn;herbata Owoce Leśne Remsey;spiżarnia`.
 
-Kategorie są dowolne. Obecnie używane: nabiał, słodycze, spiżarnia, owoce i warzywa,
+Kategorie są dowolne. Obecnie używane: nabiał, słodycze, spiżarnia, owoce i warzywa, chemia,
 ryby, pieczywo, wędliny.
 
 ### `biedronka_package_sizes.csv`

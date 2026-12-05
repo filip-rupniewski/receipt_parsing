@@ -55,6 +55,10 @@ OUTPUT_DIR = DATA_DIR / "allegro_purchases"  # wynik: zamówienia i pozycje
 DISCOVERY_DIR = BASE_DIR / "discovery"
 
 PURCHASES_URL = "https://allegro.pl/moje-allegro/zakupy/kupione"
+# Po wygaśnięciu sesji Allegro bywa, że przekierowuje „Kupione” na stronę główną zamiast
+# do logowania. Formularz z origin_url po zalogowaniu (lub od razu, gdy sesja jest) wraca na „Kupione”.
+LOGIN_URL = "https://allegro.pl/login/form?origin_url=%2Fmoje-allegro%2Fzakupy%2Fkupione"
+STUCK_AFTER_S = 8  # tyle sekund na innej stronie Allegro, zanim skrypt otworzy logowanie
 LOGIN_TIMEOUT_S = 300  # czas na ręczne dokończenie logowania (captcha, 2FA)
 
 KEYRING_SERVICE = "receipt_parsing-allegro"  # login i hasło: common.LazyCredentials
@@ -63,7 +67,7 @@ KEYRING_SERVICE = "receipt_parsing-allegro"  # login i hasło: common.LazyCreden
 # --------------------------------------------------------------------------- #
 # Przeglądarka i logowanie
 # --------------------------------------------------------------------------- #
-CDP_PORT = 9230  # inny niż w biedronka_receipt_downloader (9229)
+CDP_PORT = 9230  # inny niż w biedronka (9229)
 CDP_URL = f"http://127.0.0.1:{CDP_PORT}"
 
 LOGIN_SELECTORS = ["input#login", "input[name=login]", "input[type=email]",
@@ -102,11 +106,25 @@ def fill_credentials(user: str, password: str) -> bool:
         pw.stop()  # rozłącza, przeglądarka działa dalej
 
 
+def open_url(url: str) -> None:
+    """Podłącza się na chwilę i otwiera adres w karcie (jak fill_credentials)."""
+    pw = sync_playwright().start()
+    try:
+        page = pw.chromium.connect_over_cdp(CDP_URL).contexts[0].pages[0]
+        page.goto(url, wait_until="domcontentloaded")
+    except Exception:
+        pass
+    finally:
+        pw.stop()
+
+
 def login(creds: common.LazyCredentials | None) -> None:
     deadline = time.time() + LOGIN_TIMEOUT_S
     filled = False
     announced = False
     ok_streak = 0
+    elsewhere_since = None  # od kiedy karta jest na stronie innej niż logowanie / „Kupione”
+    redirects = 0
     time.sleep(2)  # czas na ewentualne przekierowanie do logowania
     while time.time() < deadline:
         tab = common.current_tab(CDP_PORT)
@@ -120,6 +138,16 @@ def login(creds: common.LazyCredentials | None) -> None:
                 return
         else:
             ok_streak = 0
+        if is_purchases_url(url) or is_login_url(url) or not url.startswith("http"):
+            elsewhere_since = None
+        elif elsewhere_since is None:
+            elsewhere_since = time.time()
+        elif time.time() - elsewhere_since > STUCK_AFTER_S and redirects < 3:
+            # np. strona główna po wygaśnięciu sesji albo po zalogowaniu
+            print(f"  karta jest na {url[:60]} - otwieram logowanie z powrotem na „Kupione”")
+            open_url(LOGIN_URL)
+            redirects += 1
+            elsewhere_since = None
         if is_login_url(url):
             if not announced:
                 print("Zaloguj się w oknie przeglądarki "

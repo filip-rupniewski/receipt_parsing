@@ -97,7 +97,7 @@ def set_domain(domain: str) -> None:
 # --------------------------------------------------------------------------- #
 # Przeglądarka i logowanie
 # --------------------------------------------------------------------------- #
-CDP_PORT = 9231  # inny niż w allegro (9230) i biedronka_receipt_downloader (9229)
+CDP_PORT = 9231  # inny niż w allegro (9230) i biedronka (9229)
 CDP_URL = f"http://127.0.0.1:{CDP_PORT}"
 
 EMAIL_SELECTORS = ["input#ap_email", "input#ap_email_login", "input[name=email]",
