@@ -4,8 +4,9 @@ poprawiaj ręcznie: poprawki wpisuj do źródeł (niżej).
 
 Zakładki:
   jedzenie                - pozycje e-paragonów Biedronki (nazwa czytelna, kategoria),
-  inne                    - sklepy internetowe (zakupy.csv) i zakupy dopisane ręcznie
-                            (reczne/dane/zakupy.csv),
+  inne                    - sklepy internetowe (zakupy.csv), zakupy dopisane ręcznie
+                            (reczne/dane/zakupy.csv) i opłaty stałe, np. czynsz
+                            (reczne/dane/oplaty_stale.csv: wpis za każdy miesiąc od-do),
   inne_zagranica          - zakupy za granicą: reczne/dane/zakupy_zagranica.csv (ten sam
                             format) oraz sklepy szwajcarskie (ricardo.ch, Galaxus),
   grupowanie po produkcie - jedzenie: po produkcie i po kategorii,
@@ -46,6 +47,8 @@ SHOPS = ["allegro", "aliexpress", "amazon", "inpost", "leroymerlin", "zalando",
 ABROAD_SHOPS = {"ricardo", "galaxus"}  # sklepy szwajcarskie -> inne_zagranica
 RECZNE = HERE / "reczne/dane/zakupy.csv"
 RECZNE_ZAGRANICA = HERE / "reczne/dane/zakupy_zagranica.csv"
+# opłaty stałe (czynsz itp.): nazwa,kwota,od (RRRR-MM),do (RRRR-MM, puste = bez końca),dzień
+OPLATY_STALE = HERE / "reczne/dane/oplaty_stale.csv"
 PAIRS = HERE / "porownanie_produkty.csv"
 # arkusz ze Szwajcarii (można podać inny: zmienna środowiskowa WYDATKI_CH_ODS)
 CH_ODS = Path(os.environ.get("WYDATKI_CH_ODS", Path.home() / "MEGAsync/zDropboxa/jan draisma/"
@@ -99,6 +102,26 @@ def simple_rows(path: Path, since: str, shop: str | None = None) -> list[dict]:
     return out
 
 
+def fixed_costs(since: str, today: dt.date) -> list[dict]:
+    """Wpis za każdy miesiąc opłaty stałej z oplaty_stale.csv (do dziś, od `since`)."""
+    if not OPLATY_STALE.exists():
+        return []
+    out = []
+    with open(OPLATY_STALE, newline="", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            m = dt.date.fromisoformat(r["od"] + "-01")
+            end = dt.date.fromisoformat(r["do"] + "-01") if r.get("do") else today
+            while m <= end:
+                day = m.replace(day=min(int(r.get("dzień") or 1), 28))
+                if since <= day.isoformat() and day <= today:
+                    out.append({"data": day, "nazwa": r["nazwa"], "ilość": 1.0,
+                                "cena": num(r["kwota"]), "za jedn.": num(r["kwota"]),
+                                "sklep": "opłaty stałe", "rabat": None, "dostawa": 0.0,
+                                "stała": True})
+                m = (m + dt.timedelta(days=32)).replace(day=1)
+    return out
+
+
 def other(since: str) -> tuple[list[dict], list[dict]]:
     """(inne, inne_zagranica)."""
     home, abroad = [], []
@@ -106,6 +129,7 @@ def other(since: str) -> tuple[list[dict], list[dict]]:
         rows = simple_rows(HERE / f"{s}/dane/{s}_purchases/zakupy.csv", since, s)
         (abroad if s in ABROAD_SHOPS else home).extend(rows)
     home += simple_rows(RECZNE, since)
+    home += fixed_costs(since, dt.date.today())
     abroad += simple_rows(RECZNE_ZAGRANICA, since)
     key = lambda r: (r["data"], r["sklep"], r["nazwa"])  # noqa: E731
     return sorted(home, key=key), sorted(abroad, key=key)
@@ -237,7 +261,12 @@ def group_shops(wb, home: list[dict], abroad: list[dict], food_rows: list[dict])
 
 def monthly(wb, food_rows, home, abroad, since: dt.date, today: dt.date) -> None:
     ws = wb.create_sheet("miesięcznie")
-    ws.append(["miesiąc", "jedzenie", "inne", "inne_zagranica", "razem", "dni", "dziennie"])
+    ws.append(["miesiąc", "jedzenie", "inne", "inne_zagranica", "razem", "dni", "dziennie",
+               "w tym opłaty stałe", "razem bez opłat stałych"])
+    fixed: dict[tuple[int, int], float] = defaultdict(float)
+    for r in home:
+        if r.get("stała"):
+            fixed[(r["data"].year, r["data"].month)] += r["cena"]
     sums: dict[tuple[int, int], list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
     for i, rows in enumerate((food_rows, home, abroad)):
         for r in rows:
@@ -249,7 +278,8 @@ def monthly(wb, food_rows, home, abroad, since: dt.date, today: dt.date) -> None
         nxt = (m + dt.timedelta(days=32)).replace(day=1)
         days = (min(nxt - dt.timedelta(days=1), today) - start).days + 1
         f, o, a = sums[(m.year, m.month)]
-        row = [m, f, o, a, f + o + a, days, (f + o + a) / days]
+        st = fixed[(m.year, m.month)]
+        row = [m, f, o, a, f + o + a, days, (f + o + a) / days, st, f + o + a - st]
         data_rows.append(row)
         ws.append(row)
         m = nxt
@@ -257,11 +287,12 @@ def monthly(wb, food_rows, home, abroad, since: dt.date, today: dt.date) -> None
     for label, fn in (("średnia", statistics.mean), ("mediana", statistics.median),
                       ("suma", sum)):
         ws.append([label] + [fn([r[i] for r in data_rows]) if data_rows else 0
-                             for i in range(1, 5)])
+                             for i in (1, 2, 3, 4)] + [None, None]
+                  + [fn([r[i] for r in data_rows]) if data_rows else 0 for i in (7, 8)])
     ws.append([f"bieżący miesiąc niepełny (do {today:%d.%m}); jedzenie = e-paragony Biedronki "
                f"(od {since:%d.%m.%Y}, jeśli są)"])
-    style_sheet(ws, 1, {"A": 14, "B": 12, "C": 12, "D": 14, "E": 12, "F": 6, "G": 11},
-                money_cols="BCDEG", filters=False)
+    style_sheet(ws, 1, {"A": 14, "B": 12, "C": 12, "D": 14, "E": 12, "F": 6, "G": 11,
+                        "H": 16, "I": 20}, money_cols="BCDEGHI", filters=False)
     for c in ws["A"][1:len(data_rows) + 1]:
         c.number_format = "MM.YYYY"
 
@@ -337,7 +368,7 @@ def main() -> None:
                ["kategoria", "jednostka", "nazwa z kasy"], since, today,
                "e-paragony Biedronki")
     item_sheet(wb, "inne", "dodatkowe wydatki", home, ["dostawa"], since, today,
-               "sklepy internetowe i reczne/dane/zakupy.csv; cena bez dostawy i cła, "
+               "sklepy internetowe, reczne/dane/zakupy.csv i oplaty_stale.csv; cena bez dostawy i cła, "
                "suma z nimi")
     item_sheet(wb, "inne_zagranica", "wydatki za granicą", abroad, ["dostawa"], since, today,
                "reczne/dane/zakupy_zagranica.csv, ricardo.ch i Galaxus (CHF przeliczone na zł)")
