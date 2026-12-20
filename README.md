@@ -1,5 +1,43 @@
 # Receipt OCR Processor
 
+## Wszystkie zakupy z internetu za jednym zamachem
+
+```
+./run_receipts_downloader.sh                   # Allegro, AliExpress, InPost, Amazon, Biedronka + pytania o resztę
+./run_receipts_downloader.sh --wszystkie       # wszystkie sklepy, bez pytań
+./run_receipts_downloader.sh galaxus allegro   # tylko wymienione, bez pytań
+```
+
+Domyślnie skrypt pobiera Allegro, AliExpress, InPost Buy, Amazon i Biedronkę (e-paragony),
+a potem pyta o każdy z pozostałych sklepów (Galaxus/Digitec, Leroy Merlin, ricardo.ch, Zalando). Odpowiedź
+„t” dodaje sklep, Enter go pomija. Na koniec rysuje `receipt_downloader/wydatki_roczne_sklepy.png`,
+zapisuje dane w `.git-private` i wypisuje, który sklep się udał.
+
+**Kolejność:** najpierw sklepy, w których logujesz się sam, potem te, w których dane wpisuje
+skrypt, na końcu te bez logowania. Logujesz się więc na początku, a resztę skrypt robi bez Ciebie.
+Przed startem skrypt wypisuje tę kolejność.
+
+| Grupa | Sklepy |
+|---|---|
+| logujesz się sam (jeśli sesja wygasła) | Leroy Merlin (kod z maila), Biedronka (Cloudflare) oraz Allegro, AliExpress, Amazon i Galaxus, jeśli nie mają danych w pęku kluczy |
+| dane z pęku kluczy (`--save-credentials` w danym sklepie) | Allegro, AliExpress, Amazon, Galaxus; skrypt sam wpisuje login i hasło i wysyła formularz, Ciebie woła tylko przy captchy albo kodzie |
+| bez logowania | InPost Buy (sam importuje maile `*.eml` z `receipt_downloader/inpost/`), ricardo.ch i Zalando (przebudowa z zaimportowanego tekstu) |
+
+- Przy każdym sklepie z przeglądarką otwiera się jej okno. Każdy skrypt czeka na logowanie 5 minut.
+- Błąd jednego sklepu nie przerywa pozostałych.
+- Pierwsza konfiguracja każdego sklepu i jego opcje (np. `--full`) są w
+  `receipt_downloader/<sklep>/README.md`.
+
+Czego skrypt nie zrobi sam:
+
+| Źródło | Co zrobić ręcznie |
+|---|---|
+| ricardo.ch | skopiuj listę „Purchased” z przeglądarki, `uv run download_purchases.py --import plik.txt` (`receipt_downloader/ricardo/README.md`) |
+| Zalando | skopiuj stronę zamówienia z Firefoksa (Ctrl+A, Ctrl+C) do pliku, `uv run download_purchases.py --import plik.txt` (`receipt_downloader/zalando/README.md`) |
+| InPost Buy | zapisz maile z potwierdzeniami jako `*.eml` w `receipt_downloader/inpost/` |
+| Allegro sprzed 2024 | eksport maili z Gmaila, `receipt_downloader/allegro/GMAIL_INSTRUKCJA.md` |
+| zakupy bez strony (fryzjer, gotówka) | dopisz wiersz w `receipt_downloader/reczne/dane/zakupy.csv` (`receipt_downloader/reczne/README.md`) |
+
 A Python script to automatically extract itemized data from shopping receipt images using Optical Character Recognition (OCR). It processes images from different shops (Denner, Lidl), parses the text for products and prices, applies a multi-layered correction system, and outputs the structured data into a single CSV file.
 
 Diagram showing the flow: 
@@ -165,8 +203,8 @@ GitHub. Ich historia jest zapisywana w osobnym, lokalnym repozytorium `.git-priv
 w katalogu głównym projektu. To repozytorium nie ma remote. Śledzi tylko katalogi
 z danymi wymienione w `zapisz_dane_prywatne.sh`: `paragony/`, `paragony stare/`,
 `archives/`, `denner/`, `lidl/`, `lidl_wyrazne/`, `migros/`, `output_data/`, pobrane
-paragony Biedronki, `receipt_downloader/allegro/dane/`, `receipt_downloader/amazon/dane/`
-i `receipt_downloader/aliexpress/dane/`.
+paragony Biedronki i katalogi `receipt_downloader/<sklep>/dane/` (Allegro, Amazon,
+AliExpress, ricardo, Galaxus, InPost, Leroy Merlin, Zalando i zakupy dopisane ręcznie w `reczne/`).
 Nigdy nie zapisuje haseł (`credentials.json`), sesji przeglądarek ani cache.
 
 ```

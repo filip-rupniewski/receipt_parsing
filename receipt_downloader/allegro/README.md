@@ -53,8 +53,8 @@ zawiera ciasteczka sesji, więc ma uprawnienia 700 i jest w `.gitignore`.
 ## Logowanie
 
 Allegro blokuje boty (DataDome), więc Chromium startuje jako zwykły proces. Skrypt
-podłącza się do niego tylko na chwilę, żeby wpisać login i hasło. „Zaloguj się”, captchę
-i kod 2FA obsługujesz sam. Masz na to 5 minut.
+podłącza się do niego tylko na chwilę, żeby wpisać login i hasło i wysłać je Enterem
+(„Zaloguj się”). Captchę i kod 2FA, jeśli się pojawią, obsługujesz sam. Masz na to 5 minut.
 
 Paski „Chrome do testowania…” i „nieobsługiwana flaga --no-sandbox” są niegroźne.
 Skrypt używa Chromium dostarczanego z Playwright, a Ubuntu (AppArmor) nie pozwala

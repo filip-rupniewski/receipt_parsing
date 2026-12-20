@@ -63,9 +63,9 @@ Chromium startuje jako zwykły proces z trwałym profilem (port CDP 9232, inny n
 Amazon 9231, Allegro 9230 i Biedronka 9229). Skrypt podłącza się do niego tylko na
 chwilę, żeby wpisać dane, i sprawdza, czy wpisane wartości zostały w polach. Formularz
 logowania AliExpress bywa w ramce (iframe), więc pól szukamy we wszystkich ramkach.
-Logowanie bywa dwuetapowe: skrypt wpisuje e-mail, Ty klikasz „Kontynuuj”, skrypt
-wpisuje hasło, Ty klikasz „Zaloguj się”. Suwak captchy i kod weryfikacyjny obsługujesz
-sam. Masz na to 5 minut.
+Logowanie bywa dwuetapowe: skrypt wpisuje e-mail i wysyła go Enterem („Kontynuuj”),
+potem wpisuje hasło i też je wysyła („Zaloguj się”). Zwykle to wystarcza. Suwak captchy
+i kod weryfikacyjny, jeśli się pojawią, obsługujesz sam. Masz na to 5 minut.
 
 Jeśli skrypt nie rozpozna pola e-maila, wypisze atrybuty widocznych pól (bez wartości).
 Wtedy wystarczy dopisać właściwy selektor do `EMAIL_SELECTORS` w skrypcie.

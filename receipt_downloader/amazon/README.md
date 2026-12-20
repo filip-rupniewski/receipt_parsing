@@ -57,9 +57,9 @@ zawiera ciasteczka sesji, więc ma uprawnienia 700 i jest w `.gitignore`.
 Chromium startuje jako zwykły proces z trwałym profilem (port CDP 9231, inny niż
 Allegro 9230 i Biedronka 9229). Skrypt podłącza się do niego tylko na chwilę, żeby
 wpisać dane, i sprawdza, czy wpisane wartości zostały w polach. Amazon pyta najpierw
-o e-mail, a dopiero na następnej stronie o hasło, więc: skrypt wpisuje e-mail, Ty
-klikasz „Dalej”, skrypt wpisuje hasło i zaznacza „Nie wylogowuj mnie”, Ty klikasz
-„Zaloguj się”. Captchę i kod OTP/2FA obsługujesz sam. Masz na to 5 minut.
+o e-mail, a dopiero na następnej stronie o hasło, więc: skrypt wpisuje e-mail i wysyła
+go Enterem („Dalej”), potem wpisuje hasło, zaznacza „Nie wylogowuj mnie” i też je wysyła
+(„Zaloguj się”). Captchę i kod OTP/2FA, jeśli się pojawią, obsługujesz sam. Masz na to 5 minut.
 
 Amazon czasem prosi o hasło albo captchę także w trakcie przeglądania (np. przy
 starszych zamówieniach). Skrypt wtedy czeka, wpisuje hasło i wraca do przerwanej strony.

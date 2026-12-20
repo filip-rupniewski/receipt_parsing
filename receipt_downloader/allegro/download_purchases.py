@@ -91,15 +91,19 @@ def fill_credentials(user: str, password: str) -> bool:
     zostały w polach (common.type_checked), i się rozłącza."""
     pw = sync_playwright().start()
     try:
-        browser = pw.chromium.connect_over_cdp(CDP_URL)
+        browser = pw.chromium.connect_over_cdp(CDP_URL, timeout=15000)
+        browser.contexts[0].set_default_timeout(10000)  # bez wiszenia po przeładowaniu
         page = browser.contexts[0].pages[0]
         login_field = common.visible_field(page, LOGIN_SELECTORS)
         password_field = common.visible_field(page, PASSWORD_SELECTORS)
         if login_field is None or password_field is None:
             return False
         page.wait_for_timeout(1000)  # formularz musi się w pełni załadować
-        return (common.type_checked(page, login_field, user)
-                and common.type_checked(page, password_field, password))
+        if (common.type_checked(page, login_field, user)
+                and common.type_checked(page, password_field, password)):
+            common.submit_field(page, password_field)  # „Zaloguj się”
+            return True
+        return False
     except Exception:
         return False
     finally:
@@ -151,13 +155,13 @@ def login(creds: common.LazyCredentials | None) -> None:
         if is_login_url(url):
             if not announced:
                 print("Zaloguj się w oknie przeglądarki "
-                      "(skrypt wpisze dane, Ty klikasz 'Zaloguj', captchę i 2FA).")
+                      "(skrypt wpisze dane i kliknie 'Zaloguj', Ty ewentualnie captchę i 2FA).")
                 announced = True
             if creds is not None and not filled:
                 user, password = creds.get()
                 filled = fill_credentials(user, password)
                 if filled:
-                    print("  wpisano login i hasło - kliknij 'Zaloguj się'")
+                    print("  wpisano login i hasło i wysłano ('Zaloguj się')")
         time.sleep(1.5)
     sys.exit("Nie udało się zalogować w wyznaczonym czasie.")
 

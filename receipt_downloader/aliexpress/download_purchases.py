@@ -12,8 +12,8 @@ Hasło jest potrzebne tylko wtedy, gdy sesja w .browser_profile/ wygasła.
 
 Chromium startuje jako zwykły proces z trwałym profilem. Skrypt podłącza się
 do niego przez CDP tylko na chwilę, żeby wpisać dane (AliExpress pyta najpierw
-o e-mail, a po kliknięciu „Kontynuuj” o hasło). Przyciski, suwak captchy i kod
-weryfikacyjny obsługujesz sam.
+o e-mail, a po kliknięciu „Kontynuuj” o hasło) i wysłać je Enterem. Suwak captchy
+i kod weryfikacyjny, jeśli się pojawią, obsługujesz sam.
 
 Strony zamówień AliExpress są budowane w przeglądarce z odpowiedzi JSON
 wewnętrznego API (mtop.aliexpress.trade.buyer.order.list / .order.detail).
@@ -201,6 +201,7 @@ def fill_login_page(page: Page, user: str, password: str, counts: Counter) -> li
                 counts[name] += 1
                 if common.type_checked(frame, field, value):
                     filled.append(name)
+                    common.submit_field(frame, field)  # „Kontynuuj” / „Zaloguj się”
             except Exception:
                 continue
     return filled
@@ -210,7 +211,10 @@ def fill_credentials(user: str, password: str, counts: Counter) -> list[str]:
     """Podłącza się na chwilę, wypełnia stronę logowania i się rozłącza."""
     pw = sync_playwright().start()
     try:
-        browser = pw.chromium.connect_over_cdp(CDP_URL)
+        browser = pw.chromium.connect_over_cdp(CDP_URL, timeout=15000)
+        # strona przeładowuje się po wysłaniu formularza: bez limitu wywołanie
+        # na odłączonej ramce potrafi wisieć bez końca
+        browser.contexts[0].set_default_timeout(10000)
         return fill_login_page(browser.contexts[0].pages[0], user, password, counts)
     except Exception:
         return []
@@ -218,10 +222,10 @@ def fill_credentials(user: str, password: str, counts: Counter) -> list[str]:
         pw.stop()  # rozłącza, przeglądarka działa dalej
 
 
-FILLED_MSG = {"email": "  wpisano e-mail - kliknij 'Kontynuuj'",
-              "password": "  wpisano hasło - kliknij 'Zaloguj się'"}
-LOGIN_HELP = ("Zaloguj się w oknie przeglądarki (skrypt wpisze e-mail i hasło, Ty klikasz "
-              "'Kontynuuj' / 'Zaloguj się', przesuwasz suwak i wpisujesz kod).")
+FILLED_MSG = {"email": "  wpisano e-mail i wysłano ('Kontynuuj')",
+              "password": "  wpisano hasło i wysłano ('Zaloguj się')"}
+LOGIN_HELP = ("Logowanie: skrypt wpisuje e-mail i hasło i sam je wysyła. Jeśli pojawi się "
+              "suwak albo kod weryfikacyjny, dokończ w oknie przeglądarki.")
 
 
 def login(creds: common.LazyCredentials | None) -> None:

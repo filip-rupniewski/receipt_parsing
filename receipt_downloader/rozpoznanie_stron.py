@@ -33,7 +33,8 @@ from playwright.sync_api import BrowserContext, Page, Response, sync_playwright
 import common
 
 # nazwa dla --browser -> plik wykonywalny (None = Chromium z Playwright)
-BROWSERS = {"chromium": None, "brave": "brave-browser", "chrome": "google-chrome"}
+BROWSERS = {"chromium": None, "brave": "brave-browser", "chrome": "google-chrome",
+            "thorium": "thorium-browser"}
 
 
 def browser_executable(name: str) -> str | None:
@@ -252,15 +253,39 @@ def discover(context: BrowserContext, host: str, out_dir: Path, instructions: st
         print(f"  {n:4d}  {url}")
 
 
+def wait_for_tab(port: int, url_part: str, message: str, max_s: int = 900) -> None:
+    """Czeka (bez podłączania Playwrighta, tylko HTTP DevTools), aż któraś karta
+    będzie miała w adresie `url_part`. Strony z ochroną przed botami (np. Akamai na
+    zalando.pl) odrzucają logowanie, gdy do przeglądarki jest podłączony Playwright."""
+    print(message)
+    deadline = time.time() + max_s
+    while time.time() < deadline:
+        tab = common.current_tab(port)
+        if tab is None:
+            sys.exit("Przeglądarka została zamknięta.")
+        if url_part in tab.get("url", ""):
+            print("  jesteś na właściwej stronie - podłączam się")
+            return
+        time.sleep(2)
+    sys.exit("Nie doczekano się zalogowania.")
+
+
 def run(profile_dir: Path, port: int, start_url: str, host: str, out_dir: Path,
-        instructions: str, creds: common.LazyCredentials | None, browser: str) -> None:
+        instructions: str, creds: common.LazyCredentials | None, browser: str,
+        attach_on_url: str | None = None) -> None:
     """Uruchamia przeglądarkę, podłącza się przez CDP i zbiera strony (discover).
     Inna przeglądarka niż Chromium z Playwright dostaje osobny profil
-    (np. .browser_profile_brave), bo profile różnych wersji Chromium się gryzą."""
+    (np. .browser_profile_brave), bo profile różnych wersji Chromium się gryzą.
+    `attach_on_url`: podłącz się dopiero, gdy adres karty zawiera ten fragment
+    (logujesz się w przeglądarce, do której nic nie jest podłączone)."""
     if BROWSERS.get(browser) is not None:
         profile_dir = profile_dir.with_name(f"{profile_dir.name}_{browser}")
     proc = common.start_browser(profile_dir, port, start_url, browser_executable(browser))
     try:
+        if attach_on_url:
+            wait_for_tab(port, attach_on_url,
+                         f"Zaloguj się w oknie przeglądarki i otwórz stronę z „{attach_on_url}” "
+                         "w adresie. Do tego czasu skrypt nie jest podłączony do przeglądarki.")
         with sync_playwright() as p:
             b = p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
             discover(b.contexts[0], host, out_dir, instructions, creds)

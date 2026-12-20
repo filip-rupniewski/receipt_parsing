@@ -133,6 +133,8 @@ def fill_login_page(page: Page, user: str, password: str, done: set[str]) -> lis
     if email_field is not None and "email" not in done:
         if common.type_checked(page, email_field, user):
             filled.append("email")
+            common.submit_field(page, email_field)  # „Dalej”
+            return filled  # hasło jest na następnej stronie
     password_field = common.visible_field(page, PASSWORD_SELECTORS)
     if password_field is not None and "password" not in done:
         if common.type_checked(page, password_field, password):
@@ -143,6 +145,7 @@ def fill_login_page(page: Page, user: str, password: str, done: set[str]) -> lis
                     box.check(timeout=2000)
             except Exception:
                 pass
+            common.submit_field(page, password_field)  # „Zaloguj się”
     return filled
 
 
@@ -150,7 +153,8 @@ def fill_credentials(user: str, password: str, done: set[str]) -> list[str]:
     """Podłącza się na chwilę, wypełnia stronę logowania i się rozłącza."""
     pw = sync_playwright().start()
     try:
-        browser = pw.chromium.connect_over_cdp(CDP_URL)
+        browser = pw.chromium.connect_over_cdp(CDP_URL, timeout=15000)
+        browser.contexts[0].set_default_timeout(10000)  # bez wiszenia po przeładowaniu
         return fill_login_page(browser.contexts[0].pages[0], user, password, done)
     except Exception:
         return []
@@ -158,8 +162,8 @@ def fill_credentials(user: str, password: str, done: set[str]) -> list[str]:
         pw.stop()  # rozłącza, przeglądarka działa dalej
 
 
-FILLED_MSG = {"email": "  wpisano e-mail - kliknij 'Dalej'",
-              "password": "  wpisano hasło - kliknij 'Zaloguj się'"}
+FILLED_MSG = {"email": "  wpisano e-mail i wysłano ('Dalej')",
+              "password": "  wpisano hasło i wysłano ('Zaloguj się')"}
 
 
 def login(creds: common.LazyCredentials | None) -> None:
@@ -183,8 +187,8 @@ def login(creds: common.LazyCredentials | None) -> None:
             ok_streak = 0
         if is_login_url(url) or is_captcha_url(url):
             if not announced:
-                print("Zaloguj się w oknie przeglądarki (skrypt wpisze e-mail i hasło, "
-                      "Ty klikasz 'Dalej' / 'Zaloguj się', captchę i kod OTP).")
+                print("Logowanie: skrypt wpisuje e-mail i hasło i sam je wysyła. "
+                      "Jeśli pojawi się captcha albo kod OTP, dokończ w oknie przeglądarki.")
                 announced = True
             if url != last_url and "password" in done:
                 done.discard("password")  # np. ponowne pytanie o hasło po captchy

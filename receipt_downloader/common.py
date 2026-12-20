@@ -213,6 +213,16 @@ def type_checked(page, field, value: str) -> bool:
     return field.input_value() == value
 
 
+def submit_field(page, field) -> None:
+    """Wysyła formularz Enterem w polu (jak klik „Dalej” / „Zaloguj się”). Gdy strona
+    zamiast tego pokaże captchę albo kod, użytkownik dokończy logowanie w oknie."""
+    try:
+        field.press("Enter")
+        page.wait_for_timeout(1500)
+    except Exception:
+        pass  # np. strona przeładowała się w trakcie - nie szkodzi
+
+
 # --------------------------------------------------------------------------- #
 # Kursy NBP
 # --------------------------------------------------------------------------- #
@@ -515,10 +525,12 @@ def write_monthly_chart(rows: list[dict], out_path: Path, shop_name: str,
 
 
 SHOP_NAMES = {"allegro": "Allegro", "aliexpress": "AliExpress", "amazon": "Amazon",
-              "ricardo": "ricardo.ch", "galaxus": "Galaxus", "inpost": "InPost Buy"}
+              "ricardo": "ricardo.ch", "galaxus": "Galaxus", "inpost": "InPost Buy",
+              "leroymerlin": "Leroy Merlin", "zalando": "Zalando"}
 # stałe kolory sklepów, niezależne od kolejności sum
 SHOP_COLORS = {"allegro": "#184f95", "aliexpress": "#e8a33d", "ricardo": "#2fa37a",
-               "galaxus": "#d0587e", "amazon": "#9b59b6", "inpost": "#7f7f7f"}
+               "galaxus": "#d0587e", "amazon": "#9b59b6", "inpost": "#7f7f7f",
+               "leroymerlin": "#78be20", "zalando": "#ff6900"}
 
 
 def write_yearly_chart(rows: list[dict], out_path: Path, shop_name: str,

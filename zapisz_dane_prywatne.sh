@@ -26,6 +26,9 @@ DANE=(
   "receipt_downloader/ricardo/dane"
   "receipt_downloader/galaxus/dane"
   "receipt_downloader/inpost/dane"
+  "receipt_downloader/leroymerlin/dane"
+  "receipt_downloader/zalando/dane"
+  "receipt_downloader/reczne/dane"   # zakupy dopisywane ręcznie
   receipt_downloader/analiza_*.md   # wszystkie analizy (bez cudzysłowu: wzorzec)
   receipt_downloader/wydatki_*.png   # wykresy wszystkich sklepów razem
 )
