@@ -64,4 +64,10 @@ credentials.json
 /.git-private/
 receipt_downloader/analiza_*.md
 receipt_downloader/wydatki_*.png
+receipt_downloader/wydatki_*.csv
+receipt_downloader/wydatki_*.html
+receipt_downloader/wydatki_*.ods
 /paragony/
+
+# Zrzuty ekranu z aplikacji Moja Biedronka (dane osobowe)
+receipt_downloader/biedronka/moja_biedronka/

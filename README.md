@@ -10,7 +10,10 @@
 
 Domyślnie skrypt pobiera Allegro, AliExpress, InPost Buy, Amazon i Biedronkę (e-paragony),
 a potem pyta o każdy z pozostałych sklepów (Galaxus/Digitec, Leroy Merlin, ricardo.ch, Zalando). Odpowiedź
-„t” dodaje sklep, Enter go pomija. Na koniec rysuje `receipt_downloader/wydatki_roczne_sklepy.png`,
+„t” dodaje sklep, Enter go pomija. Na koniec rysuje wykresy wszystkich sklepów razem (`receipt_downloader/wydatki_roczne_sklepy.png`,
+`wydatki_miesieczne_12m.png` i `wydatki_tygodniowe_12m.png` za ostatnie 12 miesięcy, z Biedronką,
+liczby w `wydatki_12m.csv`, te same wykresy interaktywnie w Plotly: `wydatki_wykresy.html`)
+oraz arkusz `receipt_downloader/wydatki_polska.ods`,
 zapisuje dane w `.git-private` i wypisuje, który sklep się udał.
 
 **Kolejność:** najpierw sklepy, w których logujesz się sam, potem te, w których dane wpisuje
@@ -37,6 +40,26 @@ Czego skrypt nie zrobi sam:
 | InPost Buy | zapisz maile z potwierdzeniami jako `*.eml` w `receipt_downloader/inpost/` |
 | Allegro sprzed 2024 | eksport maili z Gmaila, `receipt_downloader/allegro/GMAIL_INSTRUKCJA.md` |
 | zakupy bez strony (fryzjer, gotówka) | dopisz wiersz w `receipt_downloader/reczne/dane/zakupy.csv` (`receipt_downloader/reczne/README.md`) |
+| wydatki za granicą | dopisz wiersz w `receipt_downloader/reczne/dane/zakupy_zagranica.csv` (zakładka „inne_zagranica”) |
+
+### Arkusz `wydatki_polska.ods`
+
+Wydatki w Polsce od 1.09.2026 w układzie arkusza „porównanie sklepów.ods” ze Szwajcarii
+(`uv run --with openpyxl --project allegro python receipt_downloader/wydatki_polska.py`,
+inny początek: `--od RRRR-MM-DD`). Powstaje od nowa przy każdym pobraniu, więc poprawki
+wpisuj do źródeł, nie do arkusza. Potrzebny LibreOffice (`soffice`).
+
+| Zakładka | Zawartość |
+|---|---|
+| jedzenie | e-paragony Biedronki (nazwa czytelna, kategoria, cena za kg/l/szt) |
+| inne | sklepy internetowe i `reczne/dane/zakupy.csv` (dostawa i cło w osobnej kolumnie) |
+| inne_zagranica | `reczne/dane/zakupy_zagranica.csv`, ricardo.ch i Galaxus |
+| grupowanie po produkcie | jedzenie po produkcie i po kategorii, ile tygodniowo |
+| grupowanie po sklepie | suma, dostawa, liczba pozycji, pierwszy i ostatni zakup |
+| miesięcznie | jedzenie, inne, inne_zagranica, razem, dziennie; średnia, mediana, suma |
+| porównanie | mediana ceny za kg/l/szt w Biedronce i w Szwajcarii (ostatnie 12 miesięcy przed przeprowadzką, z zakładki „jedzenie” szwajcarskiego arkusza, po kursie NBP); pary produktów w `receipt_downloader/porownanie_produkty.csv` (wyrażenia regularne, można dopisywać) |
+
+Szwajcarski arkusz jest czytany z MEGAsync, inną ścieżkę podaje zmienna `WYDATKI_CH_ODS`.
 
 A Python script to automatically extract itemized data from shopping receipt images using Optical Character Recognition (OCR). It processes images from different shops (Denner, Lidl), parses the text for products and prices, applies a multi-layered correction system, and outputs the structured data into a single CSV file.
 

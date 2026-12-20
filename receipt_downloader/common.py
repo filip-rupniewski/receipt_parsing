@@ -526,7 +526,7 @@ def write_monthly_chart(rows: list[dict], out_path: Path, shop_name: str,
 
 SHOP_NAMES = {"allegro": "Allegro", "aliexpress": "AliExpress", "amazon": "Amazon",
               "ricardo": "ricardo.ch", "galaxus": "Galaxus", "inpost": "InPost Buy",
-              "leroymerlin": "Leroy Merlin", "zalando": "Zalando"}
+              "leroymerlin": "Leroy Merlin", "zalando": "Zalando", "reczne": "dopisane ręcznie"}
 # stałe kolory sklepów, niezależne od kolejności sum
 SHOP_COLORS = {"allegro": "#184f95", "aliexpress": "#e8a33d", "ricardo": "#2fa37a",
                "galaxus": "#d0587e", "amazon": "#9b59b6", "inpost": "#7f7f7f",

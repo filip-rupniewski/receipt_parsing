@@ -31,6 +31,9 @@ DANE=(
   "receipt_downloader/reczne/dane"   # zakupy dopisywane ręcznie
   receipt_downloader/analiza_*.md   # wszystkie analizy (bez cudzysłowu: wzorzec)
   receipt_downloader/wydatki_*.png   # wykresy wszystkich sklepów razem
+  receipt_downloader/wydatki_*.csv   # tabela do wykresów z 12 miesięcy
+  receipt_downloader/wydatki_*.html  # te same wykresy w Plotly
+  receipt_downloader/wydatki_*.ods   # arkusz wydatków w Polsce
 )
 # nigdy: hasła, sesje przeglądarek, pliki tymczasowe
 POMIN=(

@@ -12,6 +12,9 @@ nr,data,produkt,liczba,cena,cena jednostkowa,dostawa,cło,sklep
 - `cena` = `liczba` × `cena jednostkowa`,
 - `sklep` to miejsce albo rodzaj wydatku (np. `fryzjer`, `targ`).
 
+Wydatki za granicą (wyjazdy) dopisuj tak samo do `dane/zakupy_zagranica.csv`: trafiają do
+zakładki „inne_zagranica” arkusza `../wydatki_polska.ods`.
+
 `dane/` jest w `.gitignore`, a jego historię zapisuje `../../zapisz_dane_prywatne.sh`
 w prywatnym repozytorium `.git-private`. Wiersze trafiają na wykres wszystkich
 wydatków (`../wydatki_razem.py`).

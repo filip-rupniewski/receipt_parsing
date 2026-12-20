@@ -1,0 +1,26 @@
+produkt;biedronka (wyrażenie regularne, nazwa czytelna);szwajcaria (wyrażenie regularne, nazwa z arkusza);jednostka
+mleko;^mleko;^mleko 3,5;l
+banany;^banany;^banany;kg
+chleb;^chleb;^chleb$;kg
+pomidory;^pomidory;^pomidory$;kg
+ser gouda;gouda;gouda;kg
+jogurt naturalny;^jogurt naturalny;^jogurt naturalny;kg
+musli;musli;^musli;kg
+warzywa mrożone;mrożone;warzywa mrożone;kg
+mozzarella;mozzarella;^mozzarella;kg
+czekolada z orzechami;^czekolada z orzesz;^czekolada z orzechami;kg
+makaron;^makaron;^makaron$;kg
+marchew;^marchew;^marchewk;kg
+łosoś;^łosoś;^łosoś( mrożony)?$;kg
+cebula;^cebula;^cebul;kg
+ciastka;^ciastka;^ciastka$;kg
+kalarepa;^kalarepa;^kalarepa;szt
+mandarynki;^mandarynki;^(mandarynki|clementinen);kg
+kasza gryczana;^kasza gryczana;^kasza gryczana;kg
+pomarańcze;^pomarańcze;^pomarańcze( kg)?\s*$;kg
+pesto;^pesto;^(sos )?pesto;kg
+czosnek;^czosnek;^czosnek;szt
+olej rzepakowy;^olej rzepakowy;^olej rzepakowy;l
+bazylia w doniczce;^bazylia w doniczce;^bazylia doniczka;szt
+brzoskwinie;^brzoskwinie;^brzoskwinie$;kg
+dżem jagodowy;konfitura jagodowa;^dżem jagodowy;kg

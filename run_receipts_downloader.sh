@@ -7,6 +7,9 @@
 #   ./run_receipts_downloader.sh --wszystkie      # wszystkie sklepy, bez pytań
 #   ./run_receipts_downloader.sh galaxus allegro  # tylko wymienione, bez pytań
 #
+# Na końcu: wykresy wszystkich sklepów (PNG i wydatki_wykresy.html), arkusz
+# wydatki_polska.ods i zapis danych w .git-private.
+#
 # Kolejność: najpierw sklepy, w których logujesz się sam (Leroy Merlin, Galaxus,
 # Biedronka, a także sklepy bez danych w systemowym pęku kluczy), potem te, w których
 # login i hasło wpisuje skrypt (pęk kluczy), na końcu te bez logowania (InPost,
@@ -109,8 +112,9 @@ for s in "${KOLEJNOSC[@]}"; do
 done
 
 echo
-echo "=================== wykres wszystkich sklepów ==================="
-uv run --project allegro python wydatki_razem.py
+echo "=================== wykresy i arkusz wszystkich sklepów ==================="
+uv run -q --with plotly --project allegro python wydatki_razem.py   # PNG i HTML (Plotly)
+uv run -q --with openpyxl --project allegro python wydatki_polska.py  # wydatki_polska.ods
 "$HERE/../zapisz_dane_prywatne.sh" "run_receipts_downloader $(date '+%Y-%m-%d %H:%M')"
 
 echo
